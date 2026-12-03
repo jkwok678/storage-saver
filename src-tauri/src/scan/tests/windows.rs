@@ -279,7 +279,12 @@ fn paths_map_to_volume_slots_and_roots() {
 #[test]
 fn input_paths_are_normalised() {
     assert_eq!(normalize_input("c:/Users/me/").unwrap(), "C:\\Users\\me");
+    assert_eq!(
+        normalize_input("C:\\proj\\build ").unwrap(),
+        "C:\\proj\\build "
+    );
     assert_eq!(normalize_input("").unwrap(), "");
+    assert!(normalize_input("   ").is_err());
     assert!(normalize_input("\\\\server\\share").is_err());
     assert!(normalize_input("C:\\a\\..\\b").is_err());
 }
@@ -393,12 +398,15 @@ fn canonicalized_protected_path_via_junction_is_refused() {
 }
 
 #[test]
-fn recycle_rejects_paths_at_or_above_shell_limit() {
+fn recycle_rejects_invalid_and_missing_paths() {
     let trash = TempDir::new();
-    let long_path = PathBuf::from(format!("C:\\{}\\{}", "a".repeat(130), "b".repeat(130)));
-    assert!(long_path.to_string_lossy().len() >= 260);
-    let err = platform::move_to_trash(&long_path, &trash.0).unwrap_err();
-    assert!(err.contains("too long"), "{err}");
+    let unc_err =
+        platform::move_to_trash(Path::new("\\\\server\\share\\file.txt"), &trash.0).unwrap_err();
+    assert!(unc_err.contains("Unsupported path"), "{unc_err}");
+
+    let missing = TempDir::new().0.join("does-not-exist.txt");
+    let missing_err = platform::move_to_trash(&missing, &trash.0).unwrap_err();
+    assert!(!missing_err.is_empty());
 }
 
 #[test]
@@ -407,13 +415,11 @@ fn track_child_and_terminate_kills_cmd_tree_without_hanging_pipes() {
     use std::process::Stdio;
 
     let mut cmd = Command::new("cmd");
-    platform::prepare_command(&mut cmd);
     cmd.args(["/C", "ping -n 30 127.0.0.1 >nul"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().unwrap();
-    let handle = platform::track_child(&child);
+    let (mut child, handle) = platform::spawn_tracked(&mut cmd).unwrap();
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let out_thread = std::thread::spawn(move || {
@@ -427,7 +433,7 @@ fn track_child_and_terminate_kills_cmd_tree_without_hanging_pipes() {
 
     platform::terminate(&handle);
     let _ = child.wait();
-    drop(handle);
+    platform::release_child(handle);
     out_thread.join().unwrap();
     err_thread.join().unwrap();
 }

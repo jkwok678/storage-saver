@@ -9,10 +9,28 @@ use std::time::{Duration, Instant};
 
 use crate::platform;
 
+/// Whether a timed CLI command should be tracked in a process tree (Job Object on Windows) or
+/// spawned as a single untracked process so browser tabs it opens survive after login finishes.
+#[derive(Clone, Copy)]
+pub(super) enum ProcessScope {
+    Tree,
+    Single,
+}
+
 /// Run `cmd` to completion like `Command::output`, killing it if it outlives `timeout`.
-pub(super) fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> std::io::Result<Output> {
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let handle = platform::track_child(&child);
+pub(super) fn output_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    scope: ProcessScope,
+) -> std::io::Result<Output> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, handle) = match scope {
+        ProcessScope::Tree => {
+            let (child, handle) = platform::spawn_tracked(cmd)?;
+            (child, Some(handle))
+        }
+        ProcessScope::Single => (cmd.spawn()?, None),
+    };
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
@@ -21,9 +39,14 @@ pub(super) fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> std::
             break status;
         }
         if Instant::now() >= deadline {
-            platform::terminate(&handle);
+            if let Some(handle) = &handle {
+                platform::terminate(handle);
+            }
+            let _ = child.kill();
             let _ = child.wait();
-            platform::release_child(handle);
+            if let Some(handle) = handle {
+                platform::release_child(handle);
+            }
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "Timed out waiting for the CLI to respond",
@@ -31,7 +54,9 @@ pub(super) fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> std::
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    platform::release_child(handle);
+    if let Some(handle) = handle {
+        platform::release_child(handle);
+    }
     Ok(Output {
         status,
         stdout: stdout.join().unwrap_or_default(),

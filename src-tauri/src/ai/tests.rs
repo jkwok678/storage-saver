@@ -315,3 +315,42 @@ fn merge_path_handles_missing_existing_path() {
     let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
     assert_eq!(parts, vec![a]);
 }
+
+#[cfg(unix)]
+#[test]
+fn output_with_timeout_supports_single_and_tree_scopes() {
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    use super::cli::{ProcessScope, output_with_timeout};
+
+    for scope in [ProcessScope::Tree, ProcessScope::Single] {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo ok"]).stdin(Stdio::null());
+        let output = output_with_timeout(&mut cmd, Duration::from_secs(5), scope).unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn output_with_timeout_force_kills_when_sigterm_is_trapped() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::cli::{ProcessScope, output_with_timeout};
+
+    let start = Instant::now();
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", r#"trap "" TERM; sleep 30"#])
+        .stdin(Stdio::null());
+    let err =
+        output_with_timeout(&mut cmd, Duration::from_millis(200), ProcessScope::Tree).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "timed out too slowly: {:?}",
+        start.elapsed()
+    );
+}

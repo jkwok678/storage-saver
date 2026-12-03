@@ -70,11 +70,18 @@ fn largest_cancelled(generation: u64) -> bool {
 }
 
 #[tauri::command]
-pub fn disk_summary(path: Option<String>) -> Result<DiskSummary, String> {
+pub async fn disk_summary(path: Option<String>) -> Result<DiskSummary, String> {
     let path = path
         .map(|path| platform::normalize_input(&path))
         .transpose()?;
-    platform::volume_summary(path.as_deref().map(Path::new))
+    match tauri::async_runtime::spawn_blocking(move || {
+        platform::volume_summary(path.as_deref().map(Path::new))
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 #[tauri::command]

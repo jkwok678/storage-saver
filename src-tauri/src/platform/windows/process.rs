@@ -1,6 +1,7 @@
 //! Running the AI CLIs without a console window, and stopping them with everything they start.
 
 use std::ffi::c_void;
+use std::io;
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -8,14 +9,18 @@ use std::process::{Child, Command};
 use std::ptr;
 use std::sync::Arc;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenProcess, OpenThread, PROCESS_TERMINATE, ResumeThread,
+    THREAD_SUSPEND_RESUME, TerminateProcess,
 };
 
 pub(crate) fn prepare_command(cmd: &mut Command) {
@@ -88,7 +93,7 @@ fn kill_on_close_job() -> Option<Job> {
 }
 
 /// Puts the child in a new job. A child that cannot be put in one is still tracked by its id.
-pub(crate) fn track_child(child: &Child) -> ChildHandle {
+fn track_child(child: &Child) -> ChildHandle {
     let job = kill_on_close_job().filter(|job| {
         // SAFETY: both handles are valid, and the child's handle stays open while `child` lives.
         unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) != 0 }
@@ -96,6 +101,69 @@ pub(crate) fn track_child(child: &Child) -> ChildHandle {
     ChildHandle {
         pid: child.id(),
         job: job.map(Arc::new),
+    }
+}
+
+/// Spawns `cmd` suspended, assigns it to a kill-on-close job object before it can spawn
+/// grandchildren (such as `node.exe` from a `.cmd` shim), then resumes its main thread.
+pub(crate) fn spawn_tracked(cmd: &mut Command) -> io::Result<(Child, ChildHandle)> {
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let mut child = cmd.spawn()?;
+    let handle = track_child(&child);
+    if let Err(err) = resume_process(child.id()) {
+        terminate(&handle);
+        let _ = child.wait();
+        return Err(err);
+    }
+    Ok((child, handle))
+}
+
+fn resume_process(pid: u32) -> io::Result<()> {
+    // SAFETY: `TH32CS_SNAPTHREAD` takes a system-wide thread snapshot; we close the handle before returning.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+
+    let mut resumed = 0usize;
+    let mut last_err = None;
+
+    // SAFETY: `snapshot` is valid and `entry.dwSize` is initialized.
+    unsafe {
+        if Thread32First(snapshot, &mut entry) != 0 {
+            loop {
+                if entry.th32OwnerProcessID == pid {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        if ResumeThread(thread) != u32::MAX {
+                            resumed += 1;
+                        } else {
+                            last_err = Some(io::Error::last_os_error());
+                        }
+                        CloseHandle(thread);
+                    } else {
+                        last_err = Some(io::Error::last_os_error());
+                    }
+                }
+                if Thread32Next(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        } else {
+            last_err = Some(io::Error::last_os_error());
+        }
+        CloseHandle(snapshot);
+    }
+
+    if resumed > 0 {
+        Ok(())
+    } else {
+        Err(last_err.unwrap_or_else(|| io::Error::other("No thread found to resume child process")))
     }
 }
 

@@ -264,8 +264,10 @@ pub(crate) const PROMPT_VIA_STDIN: bool = false;
 #[derive(Clone, PartialEq)]
 pub(crate) struct ChildHandle(u32);
 
-pub(crate) fn track_child(child: &Child) -> ChildHandle {
-    ChildHandle(child.id())
+pub(crate) fn spawn_tracked(cmd: &mut Command) -> std::io::Result<(Child, ChildHandle)> {
+    let child = cmd.spawn()?;
+    let handle = ChildHandle(child.id());
+    Ok((child, handle))
 }
 
 pub(crate) fn release_child(_handle: ChildHandle) {}

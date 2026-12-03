@@ -3,7 +3,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::cli::{command_with_env, find_binary, output_with_timeout};
+use super::cli::{ProcessScope, command_with_env, find_binary, output_with_timeout};
 use super::types::{AiModel, AiProviderStatus};
 use crate::platform::MACHINE;
 
@@ -94,6 +94,7 @@ fn check_claude_status() -> AiProviderStatus {
             .args(["auth", "status", "--json"])
             .stdin(Stdio::null()),
         STATUS_TIMEOUT,
+        ProcessScope::Tree,
     );
 
     let Ok(output) = output else {
@@ -177,6 +178,7 @@ fn check_cursor_status() -> AiProviderStatus {
             .args(["status", "--format", "json"])
             .stdin(Stdio::null()),
         STATUS_TIMEOUT,
+        ProcessScope::Tree,
     );
 
     let Ok(output) = output else {
@@ -251,6 +253,7 @@ fn run_connect_provider(provider: &str) -> Result<AiProviderStatus, String> {
                     .args(["auth", "login", "--claudeai"])
                     .stdin(Stdio::null()),
                 LOGIN_TIMEOUT,
+                ProcessScope::Single,
             )
             .map_err(|err| format!("Claude login did not finish: {err}"))?;
             let status = check_claude_status();
@@ -273,6 +276,7 @@ fn run_connect_provider(provider: &str) -> Result<AiProviderStatus, String> {
                     .args(["login"])
                     .stdin(Stdio::null()),
                 LOGIN_TIMEOUT,
+                ProcessScope::Single,
             )
             .map_err(|err| format!("Cursor login did not finish: {err}"))?;
             let status = check_cursor_status();
@@ -299,6 +303,7 @@ fn run_disconnect_provider(provider: &str) -> Result<AiProviderStatus, String> {
                         .args(["auth", "logout"])
                         .stdin(Stdio::null()),
                     STATUS_TIMEOUT,
+                    ProcessScope::Tree,
                 );
             }
             Ok(check_claude_status())
@@ -310,6 +315,7 @@ fn run_disconnect_provider(provider: &str) -> Result<AiProviderStatus, String> {
                         .args(["logout"])
                         .stdin(Stdio::null()),
                     STATUS_TIMEOUT,
+                    ProcessScope::Tree,
                 );
             }
             Ok(check_cursor_status())
@@ -336,6 +342,7 @@ fn list_ai_models(provider: &str) -> Result<Vec<AiModel>, String> {
                     .arg("--list-models")
                     .stdin(Stdio::null()),
                 STATUS_TIMEOUT,
+                ProcessScope::Tree,
             )
             .map_err(|err| format!("Could not list Cursor models: {err}"))?;
             let models = parse_cursor_models(&String::from_utf8_lossy(&output.stdout));

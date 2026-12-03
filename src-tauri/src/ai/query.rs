@@ -182,17 +182,16 @@ fn run_ai_query(
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
+    let (mut child, handle) = platform::spawn_tracked(&mut cmd)
         .map_err(|err| format!("Failed to start {provider}: {err}"))?;
 
-    let handle = platform::track_child(&child);
     if let Ok(mut guard) = RUNNING_CHILD.lock() {
         *guard = Some(handle.clone());
     }
     // A stop that landed before the id was registered had no child to kill.
     if cancelled() {
         platform::terminate(&handle);
+        let _ = child.kill();
     } else if let (Some(text), Some(stdin)) = (stdin_text, child.stdin.take()) {
         feed_stdin(stdin, text);
     }
@@ -220,6 +219,7 @@ fn run_ai_query(
     for line in reader.lines() {
         if cancelled() {
             platform::terminate(&handle);
+            let _ = child.kill();
             break;
         }
         let Ok(line) = line else { break };
@@ -236,6 +236,7 @@ fn run_ai_query(
     clear_running_child(&handle);
     if cancelled() {
         platform::terminate(&handle);
+        let _ = child.kill();
     }
     let status = child.wait();
     // Dropping the handle closes the job object before joining stderr, so orphaned grandchildren

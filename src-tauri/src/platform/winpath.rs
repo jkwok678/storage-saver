@@ -116,12 +116,12 @@ pub(crate) fn verbatim(path: &str) -> String {
 }
 
 pub(crate) fn is_drive_root(path: &str) -> bool {
-    normalize(path).is_some_and(|plain| plain.len() == 3)
+    normalize_exact(path).is_some_and(|plain| plain.len() == 3)
 }
 
 /// The drive letter as a number, `A` being 0.
 pub(crate) fn drive_index(path: &str) -> Option<u8> {
-    normalize(path).map(|plain| plain.as_bytes()[0] - b'A')
+    normalize_exact(path).map(|plain| plain.as_bytes()[0] - b'A')
 }
 
 /// Folds the volume serial and a 128-bit file id into the key that names a file on any volume.
@@ -243,6 +243,7 @@ mod tests {
             Some("C:\\dir\\name ")
         );
         assert_eq!(normalize_exact("  C:\\dir"), None);
+        assert!(!is_drive_root("C:\\ "));
     }
 
     #[test]

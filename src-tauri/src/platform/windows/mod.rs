@@ -20,7 +20,7 @@ use crate::scan::ChildEntry;
 use crate::scan::tree::MeasureError;
 
 pub(crate) use bulk::read_dir_bulk;
-pub(crate) use process::{ChildHandle, prepare_command, release_child, terminate, track_child};
+pub(crate) use process::{ChildHandle, prepare_command, release_child, spawn_tracked, terminate};
 pub(crate) use recycle::{is_protected_path, move_to_trash, trash_dir_for};
 pub(crate) use volumes::{volume_summary, volumes};
 
@@ -36,10 +36,10 @@ pub(crate) const TRASH_NAME: &str = "Recycle Bin";
 /// A path as sent by the frontend, in the form the rest of the backend expects. The top level
 /// stays empty.
 pub(crate) fn normalize_input(path: &str) -> Result<String, String> {
-    if path.trim().is_empty() {
+    if path.is_empty() {
         return Ok(String::new());
     }
-    winpath::normalize(path).ok_or_else(|| format!("Unsupported path: {path}"))
+    winpath::normalize_exact(path).ok_or_else(|| format!("Unsupported path: {path}"))
 }
 
 pub(crate) fn path_key(path: &str) -> String {

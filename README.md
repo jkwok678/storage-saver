@@ -1,10 +1,23 @@
-# Tauri + React + Typescript
+# Storage Saver
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Desktop disk usage analyzer and cleanup assistant for macOS and Windows, built with Tauri, React, and TypeScript.
 
-## Recommended IDE Setup
+- **Browse**: folder-by-folder size table with sorting and live directory measurements.
+- **Disk Map**: interactive sunburst chart of nested folders and free space.
+- **Largest Files**: streaming whole-disk scan of the largest files on your machine.
+- **AI Advisor**: read-only cleanup recommendations powered by your local Claude Code or Cursor CLI subscription, with safe move-to-Trash / Recycle Bin actions.
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## Platforms
+
+Storage Saver runs on macOS and Windows 10/11 (x64).
+
+| Platform | Build                                | Output                          |
+| -------- | ------------------------------------ | ------------------------------- |
+| macOS    | `pnpm tauri build --bundles app,dmg` | `.app` and `.dmg`               |
+| Windows  | `pnpm tauri build --bundles nsis`    | per-user `-setup.exe` installer |
+
+Building on Windows needs the Visual Studio Build Tools with the "Desktop development with C++"
+workload and the Rust MSVC toolchain. The installer bootstraps WebView2 if it is missing.
 
 ## Dependency policy
 

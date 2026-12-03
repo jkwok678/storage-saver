@@ -3,8 +3,9 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::cli::{command_with_env, find_binary, output_with_timeout};
+use super::cli::{ProcessScope, command_with_env, find_binary, output_with_timeout};
 use super::types::{AiModel, AiProviderStatus};
+use crate::platform::MACHINE;
 
 /// `auth status` should answer at once; a hung CLI must not leave the panel checking forever.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -93,6 +94,7 @@ fn check_claude_status() -> AiProviderStatus {
             .args(["auth", "status", "--json"])
             .stdin(Stdio::null()),
         STATUS_TIMEOUT,
+        ProcessScope::Tree,
     );
 
     let Ok(output) = output else {
@@ -176,6 +178,7 @@ fn check_cursor_status() -> AiProviderStatus {
             .args(["status", "--format", "json"])
             .stdin(Stdio::null()),
         STATUS_TIMEOUT,
+        ProcessScope::Tree,
     );
 
     let Ok(output) = output else {
@@ -243,13 +246,14 @@ fn run_connect_provider(provider: &str) -> Result<AiProviderStatus, String> {
     match provider {
         "claude" => {
             let binary = find_binary(&["claude"]).ok_or_else(|| {
-                "Claude Code CLI (`claude`) is not installed on this Mac.".to_string()
+                format!("Claude Code CLI (`claude`) is not installed on this {MACHINE}.")
             })?;
             let output = output_with_timeout(
                 command_with_env(&binary)
                     .args(["auth", "login", "--claudeai"])
                     .stdin(Stdio::null()),
                 LOGIN_TIMEOUT,
+                ProcessScope::Single,
             )
             .map_err(|err| format!("Claude login did not finish: {err}"))?;
             let status = check_claude_status();
@@ -265,13 +269,14 @@ fn run_connect_provider(provider: &str) -> Result<AiProviderStatus, String> {
         }
         "cursor" => {
             let binary = find_binary(&["cursor-agent", "agent"]).ok_or_else(|| {
-                "Cursor CLI (`cursor-agent`) is not installed on this Mac.".to_string()
+                format!("Cursor CLI (`cursor-agent`) is not installed on this {MACHINE}.")
             })?;
             let output = output_with_timeout(
                 command_with_env(&binary)
                     .args(["login"])
                     .stdin(Stdio::null()),
                 LOGIN_TIMEOUT,
+                ProcessScope::Single,
             )
             .map_err(|err| format!("Cursor login did not finish: {err}"))?;
             let status = check_cursor_status();
@@ -298,6 +303,7 @@ fn run_disconnect_provider(provider: &str) -> Result<AiProviderStatus, String> {
                         .args(["auth", "logout"])
                         .stdin(Stdio::null()),
                     STATUS_TIMEOUT,
+                    ProcessScope::Tree,
                 );
             }
             Ok(check_claude_status())
@@ -309,6 +315,7 @@ fn run_disconnect_provider(provider: &str) -> Result<AiProviderStatus, String> {
                         .args(["logout"])
                         .stdin(Stdio::null()),
                     STATUS_TIMEOUT,
+                    ProcessScope::Tree,
                 );
             }
             Ok(check_cursor_status())
@@ -335,6 +342,7 @@ fn list_ai_models(provider: &str) -> Result<Vec<AiModel>, String> {
                     .arg("--list-models")
                     .stdin(Stdio::null()),
                 STATUS_TIMEOUT,
+                ProcessScope::Tree,
             )
             .map_err(|err| format!("Could not list Cursor models: {err}"))?;
             let models = parse_cursor_models(&String::from_utf8_lossy(&output.stdout));

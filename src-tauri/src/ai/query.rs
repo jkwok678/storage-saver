@@ -1,6 +1,5 @@
 //! One advisor question: stream the reply, then check the paths it recommends.
 
-use std::env;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Stdio;
@@ -10,15 +9,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::ipc::Channel;
 
 use super::cli::{command_with_env, find_binary};
+use super::invocation::{
+    PromptMode, TempPromptFile, claude_invocation, cursor_invocation, feed_stdin,
+};
 use super::prompt::{build_conversation_prompt, build_system_instructions};
 use super::provider::{CLAUDE_EFFORTS, is_model_id};
 use super::recommend::{extract_recommendations, resolve_recommendations};
 use super::stream::{JsonStream, visible_streaming_prefix};
 use super::types::{AiQueryEvent, ChatTurn};
-use crate::scan;
+use crate::{platform, scan};
 
 static AI_GENERATION: AtomicU64 = AtomicU64::new(0);
-static RUNNING_PID: Mutex<Option<u32>> = Mutex::new(None);
+static RUNNING_CHILD: Mutex<Option<platform::ChildHandle>> = Mutex::new(None);
 
 pub(super) async fn query_ai(
     provider: String,
@@ -29,6 +31,7 @@ pub(super) async fn query_ai(
     effort: Option<String>,
     on_event: Channel<AiQueryEvent>,
 ) -> Result<(), String> {
+    let current_path = current_path.and_then(|path| platform::normalize_input(&path).ok());
     match tauri::async_runtime::spawn_blocking(move || {
         run_ai_query(
             &provider,
@@ -53,21 +56,17 @@ pub(super) fn stop_ai_query() {
 }
 
 fn kill_running_child() {
-    if let Ok(mut guard) = RUNNING_PID.lock()
-        && let Some(pid) = guard.take()
+    if let Ok(mut guard) = RUNNING_CHILD.lock()
+        && let Some(handle) = guard.take()
     {
-        // SAFETY: Sending SIGTERM to the tracked child process ID. The id is cleared before the
-        // child is reaped, so it still names our child here.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
-        }
+        platform::terminate(&handle);
     }
 }
 
-/// Forget `pid` unless a newer query has already registered its own child.
-fn clear_running_pid(pid: u32) {
-    if let Ok(mut guard) = RUNNING_PID.lock()
-        && *guard == Some(pid)
+/// Forget `handle` unless a newer query has already registered its own child.
+fn clear_running_child(handle: &platform::ChildHandle) {
+    if let Ok(mut guard) = RUNNING_CHILD.lock()
+        && guard.as_ref() == Some(handle)
     {
         *guard = None;
     }
@@ -112,12 +111,15 @@ fn run_ai_query(
     let system_context = build_system_instructions(&snapshot);
     let conversation_prompt = build_conversation_prompt(user_prompt, history);
 
-    let home_dir = env::var("HOME").unwrap_or_else(|_| "/Users".into());
+    let home_dir = platform::home_dir()
+        .map(|home| home.to_string_lossy().into_owned())
+        .unwrap_or_else(platform::fallback_home_dir);
     let work_dir = current_path
         .filter(|p| Path::new(p).is_dir())
         .unwrap_or(&home_dir);
 
-    let mut cmd = match provider {
+    let mut prompt_file: Option<TempPromptFile> = None;
+    let (mut cmd, stdin_text) = match provider {
         "claude" => {
             let binary = find_binary(&["claude"]).ok_or_else(|| {
                 "Claude Code CLI (`claude`) was not found. Install Claude Code first.".to_string()
@@ -127,36 +129,27 @@ fn run_ai_query(
             });
             let mut c = command_with_env(&binary);
             c.current_dir(work_dir);
+            let mode = if platform::PROMPT_VIA_STDIN {
+                let file = TempPromptFile::create(&system_context)
+                    .map_err(|err| format!("Failed to write the prompt file: {err}"))?;
+                PromptMode::Stdin {
+                    system_file: prompt_file.insert(file).path(),
+                }
+            } else {
+                PromptMode::Argv
+            };
             // Text output arrives only once the whole answer is done, so stream JSON events instead.
-            c.args([
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--include-partial-messages",
-                "--no-session-persistence",
-                "--tools",
-                "Read,Glob,Grep",
-                "--allowedTools",
-                "Read,Glob,Grep",
-                "--permission-prompts",
-                "none",
-                "--system-prompt",
+            let invocation = claude_invocation(
+                mode,
                 &system_context,
-                "--add-dir",
+                &conversation_prompt,
                 &home_dir,
-            ]);
-            if work_dir != home_dir {
-                c.args(["--add-dir", work_dir]);
-            }
-            if let Some(model) = model {
-                c.args(["--model", model]);
-            }
-            if let Some(effort) = effort {
-                c.args(["--effort", effort]);
-            }
-            c.arg("--").arg(&conversation_prompt);
-            c
+                work_dir,
+                model,
+                effort,
+            );
+            c.args(&invocation.args);
+            (c, invocation.stdin)
         }
         "cursor" => {
             let binary = find_binary(&["cursor-agent", "agent"]).ok_or_else(|| {
@@ -168,44 +161,39 @@ fn run_ai_query(
             let combined = format!("{system_context}\n\n---\n\n{conversation_prompt}");
             let mut c = command_with_env(&binary);
             c.current_dir(work_dir);
-            c.args([
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--stream-partial-output",
-                "--mode",
-                "ask",
-                "--trust",
-                "--workspace",
+            let invocation = cursor_invocation(
+                platform::PROMPT_VIA_STDIN,
+                &combined,
+                &home_dir,
                 work_dir,
-            ]);
-            if work_dir != home_dir {
-                c.args(["--add-dir", &home_dir]);
-            }
-            if let Some(model) = model {
-                c.args(["--model", model]);
-            }
-            c.arg("--").arg(combined);
-            c
+                model,
+            );
+            c.args(&invocation.args);
+            (c, invocation.stdin)
         }
         other => return Err(format!("Unsupported AI provider: {other}")),
     };
 
-    cmd.stdin(Stdio::null());
+    cmd.stdin(if stdin_text.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
+    let (mut child, handle) = platform::spawn_tracked(&mut cmd)
         .map_err(|err| format!("Failed to start {provider}: {err}"))?;
 
-    let pid = child.id();
-    if let Ok(mut guard) = RUNNING_PID.lock() {
-        *guard = Some(pid);
+    if let Ok(mut guard) = RUNNING_CHILD.lock() {
+        *guard = Some(handle.clone());
     }
     // A stop that landed before the id was registered had no child to kill.
     if cancelled() {
+        platform::terminate(&handle);
         let _ = child.kill();
+    } else if let (Some(text), Some(stdin)) = (stdin_text, child.stdin.take()) {
+        feed_stdin(stdin, text);
     }
 
     let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
@@ -230,6 +218,7 @@ fn run_ai_query(
     let reader = BufReader::new(stdout);
     for line in reader.lines() {
         if cancelled() {
+            platform::terminate(&handle);
             let _ = child.kill();
             break;
         }
@@ -244,8 +233,17 @@ fn run_ai_query(
     }
 
     // Cleared before reaping, so a stop never signals a process id the system has reused.
-    clear_running_pid(pid);
-    let status = child.wait().map_err(|err| err.to_string())?;
+    clear_running_child(&handle);
+    if cancelled() {
+        platform::terminate(&handle);
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    // Dropping the handle closes the job object before joining stderr, so orphaned grandchildren
+    // cannot keep the pipe open and deadlock the join.
+    platform::release_child(handle);
+    drop(prompt_file);
+    let status = status.map_err(|err| err.to_string())?;
     let stderr_output = stderr_thread.join().unwrap_or_default();
 
     if cancelled() {

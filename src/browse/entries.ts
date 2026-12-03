@@ -25,7 +25,7 @@ function compareBy(key: SortKey, a: Entry, b: Entry, collator: Intl.Collator): n
     case "size":
       return (a.bytes ?? 0) - (b.bytes ?? 0);
     case "kind":
-      return collator.compare(kindOf(a.name, a.isDir), kindOf(b.name, b.isDir));
+      return collator.compare(kindOf(a.name, a.isDir, a.path), kindOf(b.name, b.isDir, b.path));
   }
 }
 

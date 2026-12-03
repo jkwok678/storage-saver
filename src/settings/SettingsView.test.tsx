@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiProviders } from "../ai/aiProviders";
+import { useWindowsUserAgent } from "../shared/testPlatform";
 import SettingsView from "./SettingsView";
 
 vi.mock("../shared/format", async (importOriginal) => ({
@@ -64,5 +65,15 @@ describe("SettingsView", () => {
     );
     expect(screen.getByText("Cursor CLI not found")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(1);
+  });
+});
+
+describe("SettingsView on Windows", () => {
+  useWindowsUserAgent();
+
+  it("refers to this PC in descriptions and sign-out tooltip", () => {
+    render(<SettingsView ai={providers()} />);
+    expect(screen.getByText(/on this PC\./)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign out" }).title).toContain("on this PC");
   });
 });

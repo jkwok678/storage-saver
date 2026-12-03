@@ -1,5 +1,6 @@
 import { formatBytes, isWithin } from "../shared/format";
 import { CheckIcon, FileIcon, FolderIcon, RevealIcon, TrashIcon } from "../shared/icons";
+import { platform } from "../shared/platform";
 import type { AiRecommendation, TrashOutcome } from "./aiTypes";
 import type { TrashState } from "./useTrash";
 
@@ -11,7 +12,11 @@ type Props = {
 };
 
 export function RecommendationCard({ rec, messageId, trash }: Props) {
-  const hasError = trash.trashError?.path === rec.path ? trash.trashError.message : null;
+  const { pathKey } = platform();
+  const hasError =
+    trash.trashError && pathKey(trash.trashError.path) === pathKey(rec.path)
+      ? trash.trashError.message
+      : null;
 
   return (
     <div className={`ai-rec-card ${isTrashed(rec, trash) ? "trashed" : ""} ${rec.safety}`}>
@@ -56,8 +61,22 @@ type ActionsProps = {
   trash: TrashState;
 };
 
+function trashedOutcome(
+  path: string,
+  trashedPaths: Map<string, TrashOutcome>,
+): TrashOutcome | undefined {
+  const { pathKey } = platform();
+  const key = pathKey(path);
+  return (
+    trashedPaths.get(key) ?? [...trashedPaths.entries()].find(([k]) => pathKey(k) === key)?.[1]
+  );
+}
+
 function RecActions({ rec, confirmKey, trash }: ActionsProps) {
-  if (isTrashed(rec, trash)) return <TrashedInfo outcome={trash.trashedPaths.get(rec.path)} />;
+  const { fileManager, trashName, trashTarget } = platform();
+  if (isTrashed(rec, trash)) {
+    return <TrashedInfo outcome={trashedOutcome(rec.path, trash.trashedPaths)} />;
+  }
   if (!rec.exists) return <span className="ai-rec-missing">Not found on disk</span>;
   if (trash.confirmingTrash === confirmKey) {
     return <ConfirmTrash path={rec.path} trash={trash} />;
@@ -68,9 +87,9 @@ function RecActions({ rec, confirmKey, trash }: ActionsProps) {
         type="button"
         className="ai-action-btn reveal"
         onClick={() => trash.reveal(rec.path)}
-        title="Show item in Finder"
+        title={`Show item in ${fileManager}`}
       >
-        <RevealIcon /> Show in Finder
+        <RevealIcon /> Show in {fileManager}
       </button>
       <button
         type="button"
@@ -79,27 +98,27 @@ function RecActions({ rec, confirmKey, trash }: ActionsProps) {
           trash.clearTrashError();
           trash.setConfirmingTrash(confirmKey);
         }}
-        title="Move this file or folder to macOS Trash"
+        title={`Move this file or folder to ${trashTarget}`}
       >
-        <TrashIcon /> Move to Trash
+        <TrashIcon /> Move to {trashName}
       </button>
     </>
   );
 }
 
 function TrashedInfo({ outcome }: { outcome: TrashOutcome | undefined }) {
+  const { trashName, restoreHint } = platform();
   return (
     <div className="ai-trashed-info">
       <span className="ai-trashed-label">
-        <CheckIcon /> Moved to Trash
+        <CheckIcon /> Moved to {trashName}
       </span>
       {outcome && (
         <span className="ai-trashed-note">
           {/* Moving into the Trash keeps the bytes on disk. */}
-          {outcome.freedBytes > 0 && `Empty the Trash to free ${formatBytes(outcome.freedBytes)}. `}
-          {outcome.putBack
-            ? "Restore it with Put Back in Finder."
-            : "Put Back is unavailable: allow Storage Saver to control Finder in System Settings › Privacy & Security › Automation."}
+          {outcome.freedBytes > 0 &&
+            `Empty the ${trashName} to free ${formatBytes(outcome.freedBytes)}. `}
+          {restoreHint(outcome.putBack)}
         </span>
       )}
     </div>
@@ -107,17 +126,18 @@ function TrashedInfo({ outcome }: { outcome: TrashOutcome | undefined }) {
 }
 
 function ConfirmTrash({ path, trash }: { path: string; trash: TrashState }) {
-  const isTrashing = trash.trashingPath === path;
+  const { trashName, pathKey } = platform();
+  const isTrashing = trash.trashingPath !== null && pathKey(trash.trashingPath) === pathKey(path);
   return (
     <div className="ai-confirm-box">
-      <span className="ai-confirm-msg">Move to Trash?</span>
+      <span className="ai-confirm-msg">Move to {trashName}?</span>
       <button
         type="button"
         className="ai-confirm-btn danger"
         onClick={() => trash.moveToTrash(path)}
         disabled={isTrashing}
       >
-        {isTrashing ? "Moving…" : "Move to Trash"}
+        {isTrashing ? "Moving…" : `Move to ${trashName}`}
       </button>
       <button
         type="button"

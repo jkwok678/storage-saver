@@ -1,22 +1,31 @@
 //! Protected folders and moving items to the Recycle Bin through COM `IFileOperation`.
 
+use std::cell::Cell;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use windows::Win32::Foundation::E_ABORT;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_ADDUNDORECORD,
-    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink,
+    IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
+    TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
-use windows::core::PCWSTR;
+use windows::core::{HRESULT, PCWSTR, Ref, implement};
 
 use crate::platform::winpath::{self, ProtectedEnv};
 
-/// Paths at or above `MAX_PATH` are passed in `\\?\` verbatim form to `SHCreateItemFromParsingName`.
+/// The shell parses paths only up to `MAX_PATH` and rejects `\\?\` verbatim paths, so longer
+/// paths cannot go through `SHCreateItemFromParsingName`.
 const MAX_PATH_UTF16: usize = 260;
+
+const TOO_LONG: &str = "This path is too long for the Recycle Bin. Move it in File Explorer.";
+const NOT_RECYCLABLE: &str = "This item can't go to the Recycle Bin (it may be turned off for this drive, or the item is too large for it), so it was left in place.";
 
 fn env_lower(name: &str) -> String {
     env::var(name)
@@ -54,34 +63,152 @@ pub(crate) fn trash_dir_for(target: &Path) -> Result<PathBuf, String> {
 }
 
 /// Recycle through `IFileOperation` with `FOFX_RECYCLEONDELETE`, which records where the item came
-/// from so "Restore" works and fails instead of permanently deleting if it cannot be recycled.
+/// from so "Restore" works. A progress sink refuses any delete the shell would not send to the
+/// Recycle Bin, so this never deletes for good.
 pub(crate) fn move_to_trash(target: &Path, trash_dir: &Path) -> Result<(PathBuf, bool), String> {
     let plain = target
         .to_str()
         .and_then(winpath::normalize_exact)
         .ok_or_else(|| "Unsupported path".to_string())?;
-    let shell_path = if plain.encode_utf16().count() >= MAX_PATH_UTF16 {
-        winpath::verbatim(&plain)
-    } else {
-        plain
-    };
-    let wide: Vec<u16> = shell_path.encode_utf16().chain([0]).collect();
+    if plain.encode_utf16().count() >= MAX_PATH_UTF16 {
+        return Err(TOO_LONG.to_string());
+    }
+    let wide: Vec<u16> = plain.encode_utf16().chain([0]).collect();
 
     // The shell wants COM, and COM state belongs to a thread, so it gets one of its own.
-    let aborted = std::thread::spawn(move || shell_delete(&wide))
+    let outcome = std::thread::spawn(move || shell_delete(&wide))
         .join()
         .map_err(|_| "The Recycle Bin operation failed unexpectedly".to_string())??;
 
-    if aborted {
-        return Err("Moving to the Recycle Bin was cancelled.".to_string());
+    match outcome {
+        Outcome::Refused => return Err(NOT_RECYCLABLE.to_string()),
+        Outcome::Aborted => return Err("Moving to the Recycle Bin was cancelled.".to_string()),
+        Outcome::Done => {}
     }
     if fs::symlink_metadata(target).is_ok() {
-        return Err(
-            "The item is still in place. The Recycle Bin may be turned off for this drive, or the item is too large for it."
-                .to_string(),
-        );
+        return Err(NOT_RECYCLABLE.to_string());
     }
     Ok((trash_dir.to_path_buf(), true))
+}
+
+enum Outcome {
+    Done,
+    /// The sink stopped a delete that would not have gone to the Recycle Bin.
+    Refused,
+    Aborted,
+}
+
+/// Lets a delete through only when the shell says it will recycle it. Without this,
+/// `FOF_NOCONFIRMATION` lets the shell permanently delete an item it cannot recycle.
+#[implement(IFileOperationProgressSink)]
+struct RecycleOnlySink {
+    refused: Rc<Cell<bool>>,
+}
+
+#[allow(non_snake_case)]
+impl IFileOperationProgressSink_Impl for RecycleOnlySink_Impl {
+    fn PreDeleteItem(&self, dwflags: u32, _item: Ref<IShellItem>) -> windows::core::Result<()> {
+        if dwflags & (TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32) == 0 {
+            self.refused.set(true);
+            return Err(E_ABORT.into());
+        }
+        Ok(())
+    }
+    fn StartOperations(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _hr: HRESULT) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PreMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostDeleteItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
 }
 
 struct ComGuard;
@@ -96,9 +223,9 @@ impl Drop for ComGuard {
     }
 }
 
-/// Runs `IFileOperation::DeleteItem` with `FOFX_RECYCLEONDELETE`, so an unrecyclable item fails
-/// instead of being permanently deleted. Returns whether any operation was aborted.
-fn shell_delete(wide: &[u16]) -> Result<bool, String> {
+/// Runs `IFileOperation::DeleteItem` with `FOFX_RECYCLEONDELETE` and a [`RecycleOnlySink`], so an
+/// unrecyclable item is refused instead of being permanently deleted.
+fn shell_delete(wide: &[u16]) -> Result<Outcome, String> {
     // SAFETY: COM is initialized for this STA thread before creating any COM objects, and `ComGuard`
     // uninitializes it only after `item` and `op` are dropped. `wide` is null-terminated.
     unsafe {
@@ -142,14 +269,24 @@ fn shell_delete(wide: &[u16]) -> Result<bool, String> {
             )
         })?;
 
-        op.DeleteItem(&item, None).map_err(|err| {
+        let refused = Rc::new(Cell::new(false));
+        let sink: IFileOperationProgressSink = RecycleOnlySink {
+            refused: Rc::clone(&refused),
+        }
+        .into();
+
+        op.DeleteItem(&item, &sink).map_err(|err| {
             format!(
                 "Windows could not queue this item for the Recycle Bin ({:#x}).",
                 err.code().0
             )
         })?;
 
-        op.PerformOperations().map_err(|err| {
+        let performed = op.PerformOperations();
+        if refused.get() {
+            return Ok(Outcome::Refused);
+        }
+        performed.map_err(|err| {
             format!(
                 "Windows could not move this item to the Recycle Bin ({:#x}).",
                 err.code().0
@@ -163,6 +300,22 @@ fn shell_delete(wide: &[u16]) -> Result<bool, String> {
             )
         })?;
 
-        Ok(aborted.as_bool())
+        Ok(if aborted.as_bool() {
+            Outcome::Aborted
+        } else {
+            Outcome::Done
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_paths_are_refused_before_reaching_the_shell() {
+        let target = PathBuf::from(format!("C:\\{}\\file.txt", "a".repeat(MAX_PATH_UTF16)));
+        let err = move_to_trash(&target, Path::new("C:\\$Recycle.Bin")).unwrap_err();
+        assert_eq!(err, TOO_LONG);
     }
 }

@@ -34,6 +34,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_UI_Shell",
 ] }
+# `#[implement]` (used for the Recycle Bin progress sink) expands to `::windows_core` paths.
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

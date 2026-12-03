@@ -7,8 +7,8 @@ use std::ptr;
 
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW,
-    SHFileOperationW,
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
+    SHFILEOPSTRUCTW, SHFileOperationW,
 };
 
 use crate::platform::winpath::{self, ProtectedEnv};
@@ -91,14 +91,18 @@ pub(crate) fn move_to_trash(target: &Path, trash_dir: &Path) -> Result<(PathBuf,
 /// Runs the shell delete with undo, so the item goes to the Recycle Bin. Returns the result
 /// code and whether the user aborted it.
 fn shell_delete(from: &[u16]) -> (i32, bool) {
-    // Without FOF_NOCONFIRMATION, an item the Recycle Bin cannot take raises the shell's
-    // "delete permanently?" warning instead of being deleted silently.
+    // FOF_NOCONFIRMATION stops normal Recycle Bin moves from popping up a native confirmation
+    // dialog, while FOF_WANTNUKEWARNING still overrides it for items that cannot be recycled.
     let mut op = SHFILEOPSTRUCTW {
         hwnd: ptr::null_mut(),
         wFunc: FO_DELETE,
         pFrom: from.as_ptr(),
         pTo: ptr::null(),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as u16,
+        fFlags: (FOF_ALLOWUNDO
+            | FOF_NOCONFIRMATION
+            | FOF_NOERRORUI
+            | FOF_SILENT
+            | FOF_WANTNUKEWARNING) as u16,
         fAnyOperationsAborted: 0,
         hNameMappings: ptr::null_mut(),
         lpszProgressTitle: ptr::null(),

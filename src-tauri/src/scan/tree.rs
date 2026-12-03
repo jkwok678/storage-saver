@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use super::types::ChildEntry;
+use crate::platform;
 
 const NO_NODE: u32 = u32::MAX;
 pub(crate) const DENIED: u8 = 1;
@@ -91,7 +92,7 @@ impl Tree {
     }
 
     pub(super) fn find(&self, path: &Path) -> Option<u32> {
-        let rest = path.strip_prefix(&self.root).ok()?;
+        let rest = platform::strip_path_prefix(path, &self.root)?;
         let mut id = 0;
         for component in rest.components() {
             let Component::Normal(name) = component else {
@@ -100,7 +101,7 @@ impl Tree {
             let name = name.to_string_lossy();
             id = self
                 .children(id)
-                .find(|&child| *self.nodes[child as usize].name == *name)?;
+                .find(|&child| platform::component_eq(&self.nodes[child as usize].name, &name))?;
         }
         Some(id)
     }
@@ -111,18 +112,21 @@ impl Tree {
             // `dir` sits above the stored root, so only the root itself can be one of its folders.
             return children
                 .iter()
-                .map(|child| (child.is_dir && Path::new(&child.path) == self.root).then_some(0))
+                .map(|child| {
+                    (child.is_dir && platform::paths_equal(Path::new(&child.path), &self.root))
+                        .then_some(0)
+                })
                 .collect();
         };
-        let by_name: HashMap<&str, u32> = self
+        let by_name: HashMap<String, u32> = self
             .children(dir_id)
-            .map(|child| (&*self.nodes[child as usize].name, child))
+            .map(|child| (platform::path_key(&self.nodes[child as usize].name), child))
             .collect();
         children
             .iter()
             .map(|child| {
                 if child.is_dir {
-                    by_name.get(child.name.as_str()).copied()
+                    by_name.get(&platform::path_key(&child.name)).copied()
                 } else {
                     None
                 }

@@ -26,9 +26,31 @@ pub(crate) fn volume_slot(_path: &Path) -> usize {
 /// The path that lists every volume instead of a folder. macOS has a single root.
 pub(crate) const VIRTUAL_ROOT: Option<&str> = None;
 
+pub(crate) const TRASH_NAME: &str = "Trash";
+
 /// A path as sent by the frontend, in the form the rest of the backend expects.
 pub(crate) fn normalize_input(path: &str) -> Result<String, String> {
     Ok(path.to_string())
+}
+
+pub(crate) fn path_key(path: &str) -> String {
+    path.to_string()
+}
+
+pub(crate) fn component_eq(a: &str, b: &str) -> bool {
+    a == b
+}
+
+pub(crate) fn strip_path_prefix<'a>(path: &'a Path, base: &Path) -> Option<&'a Path> {
+    path.strip_prefix(base).ok()
+}
+
+pub(crate) fn paths_equal(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+pub(crate) fn path_starts_with(path: &Path, base: &Path) -> bool {
+    path.starts_with(base)
 }
 
 pub(crate) fn is_volume_root(path: &Path) -> bool {
@@ -37,6 +59,21 @@ pub(crate) fn is_volume_root(path: &Path) -> bool {
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
     env::var("HOME").ok().map(PathBuf::from)
+}
+
+pub(crate) fn fallback_home_dir() -> String {
+    "/Users".into()
+}
+
+pub(crate) fn expand_path_prefix(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("~/")?;
+    let home = home_dir()?;
+    Some(format!("{}/{rest}", home.display()))
+}
+
+pub(crate) fn is_real_dir(metadata: &Metadata) -> bool {
+    let file_type = metadata.file_type();
+    file_type.is_dir() && !file_type.is_symlink()
 }
 
 pub(crate) fn volume_summary(_path: Option<&Path>) -> Result<DiskSummary, String> {
@@ -90,15 +127,18 @@ pub(crate) fn list_children(root: &Path) -> Result<Vec<ChildEntry>, String> {
         if is_excluded(&path) {
             continue;
         }
+        let metadata = fs::symlink_metadata(&path);
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
-            Err(_) => match fs::symlink_metadata(&path) {
+            Err(_) => match &metadata {
                 Ok(metadata) => metadata.file_type(),
                 Err(_) => continue,
             },
         };
-        let is_dir = crate::scan::listing::is_real_dir(&file_type);
-        let metadata = fs::symlink_metadata(&path);
+        let is_dir = metadata.as_ref().map_or_else(
+            |_| file_type.is_dir() && !file_type.is_symlink(),
+            is_real_dir,
+        );
         let modified = metadata.as_ref().ok().and_then(modified_secs);
         let (bytes, error) = if is_dir {
             (None, None)
@@ -227,6 +267,8 @@ pub(crate) struct ChildHandle(u32);
 pub(crate) fn track_child(child: &Child) -> ChildHandle {
     ChildHandle(child.id())
 }
+
+pub(crate) fn release_child(_handle: ChildHandle) {}
 
 pub(crate) fn terminate(handle: &ChildHandle) {
     // SAFETY: Sending SIGTERM to the tracked child process ID. The handle is cleared before the

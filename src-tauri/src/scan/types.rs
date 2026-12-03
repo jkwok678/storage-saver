@@ -86,6 +86,6 @@ pub struct TrashOutcome {
     pub original_path: String,
     pub trash_path: String,
     pub freed_bytes: u64,
-    /// Whether Finder trashed it, so "Put Back" can restore it.
+    /// Whether Finder or the Recycle Bin trashed it, so "Put Back" / "Restore" can recover it.
     pub put_back: bool,
 }

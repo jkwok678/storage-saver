@@ -134,7 +134,7 @@ fn assert_bulk_matches_lstat(dir: &Path) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let metadata = fs::symlink_metadata(entry.path()).unwrap();
-        if is_real_dir(&metadata.file_type()) {
+        if is_real_dir(&metadata) {
             expected_folders.push(entry.file_name().to_string_lossy().into_owned());
         }
         if !metadata.is_file() {
@@ -227,7 +227,7 @@ fn bulk_listing_matches_lstat_on_real_folders() {
                 continue;
             };
             for entry in entries.flatten() {
-                if entry.file_type().is_ok_and(|kind| is_real_dir(&kind)) {
+                if fs::symlink_metadata(entry.path()).is_ok_and(|metadata| is_real_dir(&metadata)) {
                     stack.push(entry.path());
                 }
             }

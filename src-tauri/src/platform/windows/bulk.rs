@@ -10,7 +10,8 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_LEVEL, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES,
+    ERROR_NOT_SUPPORTED, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_OPEN,
@@ -156,7 +157,7 @@ impl VolumeSerial {
 pub(super) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     let plain = path
         .to_str()
-        .and_then(winpath::normalize)
+        .and_then(winpath::normalize_exact)
         .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "unsupported path"))?;
     Ok(winpath::verbatim(&plain)
         .encode_utf16()
@@ -164,9 +165,13 @@ pub(super) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
         .collect())
 }
 
-/// Opens a file or folder without following a link at the end of the path.
-pub(super) fn open(path: &Path, access: u32) -> io::Result<OwnedHandle> {
+/// Opens a file or folder, optionally following a reparse point at the end of the path.
+pub(super) fn open(path: &Path, access: u32, follow_reparse: bool) -> io::Result<OwnedHandle> {
     let wide = wide_path(path)?;
+    let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
+    if !follow_reparse {
+        flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+    }
     // SAFETY: `wide` is null-terminated and outlives the call. The other pointers are null.
     let handle = unsafe {
         CreateFileW(
@@ -175,7 +180,7 @@ pub(super) fn open(path: &Path, access: u32) -> io::Result<OwnedHandle> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             ptr::null(),
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            flags,
             ptr::null_mut(),
         )
     };
@@ -188,7 +193,7 @@ pub(super) fn open(path: &Path, access: u32) -> io::Result<OwnedHandle> {
 
 /// The space the file takes on disk, from the file system itself. `None` when it cannot be opened.
 pub(super) fn allocated_size(path: &Path) -> Option<u64> {
-    let file = open(path, FILE_READ_ATTRIBUTES).ok()?;
+    let file = open(path, FILE_READ_ATTRIBUTES, false).ok()?;
     let mut info = FILE_STANDARD_INFO::default();
     // SAFETY: `info` is the structure FileStandardInfo asks for, and its size is passed.
     let ok = unsafe {
@@ -207,7 +212,7 @@ pub(super) fn enumerate(
     dir: &Path,
     mut each: impl FnMut(&RawEntry, &mut VolumeSerial),
 ) -> io::Result<()> {
-    let folder = open(dir, FILE_LIST_DIRECTORY)?;
+    let folder = open(dir, FILE_LIST_DIRECTORY, true)?;
     let handle = folder.as_raw_handle();
     let mut serial = VolumeSerial {
         handle,
@@ -235,7 +240,15 @@ pub(super) fn enumerate(
                 if code == Some(ERROR_NO_MORE_FILES) {
                     return Ok(());
                 }
-                let refused = matches!(code, Some(ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED));
+                let refused = matches!(
+                    code,
+                    Some(
+                        ERROR_INVALID_PARAMETER
+                            | ERROR_NOT_SUPPORTED
+                            | ERROR_INVALID_FUNCTION
+                            | ERROR_INVALID_LEVEL
+                    )
+                );
                 if first && refused && layout + 1 < LAYOUTS.len() {
                     layout += 1;
                     continue;
@@ -257,7 +270,7 @@ pub(super) fn enumerate(
                 if next == 0 {
                     break;
                 }
-                offset += next;
+                offset = offset.checked_add(next).ok_or_else(malformed)?;
             }
         }
     })
@@ -273,6 +286,9 @@ fn malformed() -> io::Error {
 /// `Ok(None)` for `.` and `..`, `None` for an entry that does not fit the buffer.
 fn parse_entry(entry: &[u8], layout: &Layout) -> Option<Option<RawEntry>> {
     let length = read_u32(entry, NAME_LENGTH_AT)? as usize;
+    if !length.is_multiple_of(2) {
+        return None;
+    }
     let name_bytes = entry.get(layout.name_at..layout.name_at.checked_add(length)?)?;
     let units: Vec<u16> = name_bytes
         .as_chunks::<2>()

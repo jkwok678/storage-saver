@@ -8,6 +8,8 @@ use std::process::ChildStdin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::platform;
+
 /// How the prompts are handed to the CLI.
 pub(super) enum PromptMode<'a> {
     /// Both prompts are arguments.
@@ -55,7 +57,7 @@ pub(super) fn claude_invocation(
         }
     }
     args.extend(["--add-dir".into(), home_dir.into()]);
-    if work_dir != home_dir {
+    if !platform::paths_equal(Path::new(work_dir), Path::new(home_dir)) {
         args.extend(["--add-dir".into(), work_dir.into()]);
     }
     if let Some(model) = model {
@@ -70,6 +72,41 @@ pub(super) fn claude_invocation(
             None
         }
         PromptMode::Stdin { .. } => Some(conversation.to_owned()),
+    };
+    Invocation { args, stdin }
+}
+
+pub(super) fn cursor_invocation(
+    prompt_via_stdin: bool,
+    combined: &str,
+    home_dir: &str,
+    work_dir: &str,
+    model: Option<&str>,
+) -> Invocation {
+    let mut args: Vec<OsString> = [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--stream-partial-output",
+        "--mode",
+        "ask",
+        "--trust",
+        "--workspace",
+        work_dir,
+    ]
+    .map(OsString::from)
+    .into();
+    if !platform::paths_equal(Path::new(work_dir), Path::new(home_dir)) {
+        args.extend(["--add-dir".into(), home_dir.into()]);
+    }
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
+    let stdin = if prompt_via_stdin {
+        Some(combined.to_owned())
+    } else {
+        args.extend(["--".into(), combined.into()]);
+        None
     };
     Invocation { args, stdin }
 }
@@ -221,5 +258,109 @@ mod tests {
         let a = TempPromptFile::create("a").unwrap();
         let b = TempPromptFile::create("b").unwrap();
         assert_ne!(a.path(), b.path());
+    }
+
+    #[test]
+    fn cursor_argv_mode_keeps_the_prompt_as_an_argument() {
+        let inv = cursor_invocation(
+            false,
+            "SYS\n\n---\n\nquestion",
+            "/Users/me",
+            "/Users/me/work",
+            Some("auto"),
+        );
+        assert_eq!(inv.stdin, None);
+        assert_eq!(
+            strings(&inv.args),
+            [
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--stream-partial-output",
+                "--mode",
+                "ask",
+                "--trust",
+                "--workspace",
+                "/Users/me/work",
+                "--add-dir",
+                "/Users/me",
+                "--model",
+                "auto",
+                "--",
+                "SYS\n\n---\n\nquestion",
+            ]
+        );
+    }
+
+    #[test]
+    fn cursor_argv_mode_skips_repeated_work_dir_and_unset_model() {
+        let inv = cursor_invocation(false, "combined", "/h", "/h", None);
+        assert_eq!(
+            strings(&inv.args),
+            [
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--stream-partial-output",
+                "--mode",
+                "ask",
+                "--trust",
+                "--workspace",
+                "/h",
+                "--",
+                "combined",
+            ]
+        );
+    }
+
+    #[test]
+    fn cursor_stdin_mode_keeps_the_command_line_short_and_single_line() {
+        let big = "line of prompt text\n".repeat(3000);
+        assert!(big.len() > 50_000);
+        let inv = cursor_invocation(
+            true,
+            &big,
+            "C:\\Users\\me",
+            "C:\\Users\\me\\work",
+            Some("gpt-5"),
+        );
+        for arg in &inv.args {
+            let arg = arg.to_str().unwrap();
+            assert!(!arg.contains('\n') && !arg.contains('\r'));
+            assert!(arg.len() <= 1024);
+        }
+        let args = strings(&inv.args);
+        assert!(!args.contains(&"--"));
+        assert!(args.contains(&"--add-dir"));
+        assert!(args.contains(&"--model"));
+        assert_eq!(inv.stdin.as_deref(), Some(big.as_str()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_case_insensitive_home_and_work_dir_dedup() {
+        let claude = claude_invocation(
+            PromptMode::Stdin {
+                system_file: Path::new("C:\\Temp\\prompt.txt"),
+            },
+            "s",
+            "q",
+            "C:\\Users\\Me",
+            "c:\\users\\me",
+            None,
+            None,
+        );
+        let claude_args = strings(&claude.args);
+        assert_eq!(
+            claude_args
+                .iter()
+                .filter(|&&arg| arg == "--add-dir")
+                .count(),
+            1
+        );
+
+        let cursor = cursor_invocation(true, "combined", "C:\\Users\\Me", "c:\\users\\me", None);
+        let cursor_args = strings(&cursor.args);
+        assert!(!cursor_args.contains(&"--add-dir"));
     }
 }

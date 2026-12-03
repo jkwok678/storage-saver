@@ -99,6 +99,11 @@ pub(crate) fn track_child(child: &Child) -> ChildHandle {
     }
 }
 
+/// Drops the handle, closing the job object so `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` fires.
+pub(crate) fn release_child(handle: ChildHandle) {
+    let _ = handle;
+}
+
 pub(crate) fn terminate(handle: &ChildHandle) {
     if let Some(job) = &handle.job {
         // SAFETY: the handle is open as long as `job` is alive.

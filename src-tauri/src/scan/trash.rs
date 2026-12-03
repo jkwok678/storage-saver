@@ -10,7 +10,7 @@ use super::tree::Tree;
 use super::types::{LargestFile, TrashOutcome};
 use super::walk::measure_tree;
 use super::{STORED_LARGEST, stored_for};
-use crate::platform::{self, allocated_bytes, lowercase};
+use crate::platform::{self, allocated_bytes};
 
 pub fn is_protected_path(path: &Path) -> bool {
     platform::is_protected_path(path)
@@ -53,11 +53,18 @@ pub fn trash_path_into(
         return Err("Path must not contain `..`".into());
     }
     let metadata = fs::symlink_metadata(target).map_err(|err| err.to_string())?;
-    // Check the folder the item really sits in, so a linked parent cannot hide a protected one.
-    // The item itself is not resolved: a link goes to the Trash, not what it points to.
-    let resolved = match (target.parent().map(dunce::canonicalize), target.file_name()) {
+    // Check the real location so a linked parent or Windows 8.3 short name cannot hide a
+    // protected folder. A symlink itself is not followed: the link goes to the Trash, not its
+    // target.
+    let resolve_via_parent = || match (target.parent().map(dunce::canonicalize), target.file_name())
+    {
         (Some(Ok(parent)), Some(name)) => parent.join(name),
         _ => target.to_path_buf(),
+    };
+    let resolved = if metadata.file_type().is_symlink() {
+        resolve_via_parent()
+    } else {
+        dunce::canonicalize(target).unwrap_or_else(|_| resolve_via_parent())
     };
     if is_protected_path(target) || is_protected_path(&resolved) {
         return Err(format!(
@@ -66,12 +73,16 @@ pub fn trash_path_into(
         ));
     }
     let trash_resolved = dunce::canonicalize(trash_dir).unwrap_or_else(|_| trash_dir.to_path_buf());
-    if lowercase(target).starts_with(lowercase(trash_dir))
-        || lowercase(&resolved).starts_with(lowercase(&trash_resolved))
+    let target_cmp = comparable_path(target);
+    let trash_cmp = comparable_path(trash_dir);
+    let resolved_cmp = comparable_path(&resolved);
+    let trash_resolved_cmp = comparable_path(&trash_resolved);
+    if platform::path_starts_with(&target_cmp, &trash_cmp)
+        || platform::path_starts_with(&resolved_cmp, &trash_resolved_cmp)
     {
-        return Err("Item is already in the Trash".into());
+        return Err(format!("Item is already in the {}", platform::TRASH_NAME));
     }
-    let is_dir = is_real_dir(&metadata.file_type());
+    let is_dir = is_real_dir(&metadata);
     let freed_bytes = if is_dir {
         let from_stored = lock(stored)
             .as_ref()
@@ -95,7 +106,7 @@ pub fn trash_path_into(
         let mut guard = lock(stored);
         if guard
             .as_ref()
-            .is_some_and(|tree| tree.root.starts_with(target))
+            .is_some_and(|tree| platform::path_starts_with(&tree.root, target))
         {
             // The stored root went with it, so nothing the tree holds is on disk any more.
             *guard = None;
@@ -115,7 +126,7 @@ pub fn trash_path_into(
     }
     {
         let mut largest = lock(stored_largest);
-        largest.retain(|file| !Path::new(&file.path).starts_with(target));
+        largest.retain(|file| !platform::path_starts_with(Path::new(&file.path), target));
     }
 
     Ok(TrashOutcome {
@@ -124,6 +135,11 @@ pub fn trash_path_into(
         freed_bytes,
         put_back,
     })
+}
+
+fn comparable_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    PathBuf::from(platform::normalize_input(&raw).unwrap_or_else(|_| raw.into_owned()))
 }
 
 /// Rename into `trash_dir`, numbering the name when the Trash already holds one like it.

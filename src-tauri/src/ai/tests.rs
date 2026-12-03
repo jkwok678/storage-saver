@@ -1,3 +1,7 @@
+use std::ffi::OsStr;
+use std::path::PathBuf;
+
+use super::cli::merge_path;
 use super::prompt::build_system_instructions;
 use super::provider::{extract_json_object, is_model_id, parse_cursor_models};
 use super::recommend::{RawRecommendation, extract_recommendations, resolve_recommendations};
@@ -83,6 +87,16 @@ fn hides_recommendations_block_while_streaming() {
     let half_fence = "You can delete your caches.\n\n```recomm";
     assert_eq!(
         visible_streaming_prefix(half_fence),
+        "You can delete your caches."
+    );
+    let crlf_half_fence = "You can delete your caches.\r\n\r\n```recomm\r";
+    assert_eq!(
+        visible_streaming_prefix(crlf_half_fence),
+        "You can delete your caches."
+    );
+    let crlf_json_half_fence = "You can delete your caches.\r\n\r\n```json-recomm\r";
+    assert_eq!(
+        visible_streaming_prefix(crlf_json_half_fence),
         "You can delete your caches."
     );
 }
@@ -233,4 +247,72 @@ fn windows_recommendation_paths_normalise() {
     let mut paths: Vec<String> = paths.into_iter().map(String::from).collect();
     paths.sort();
     assert_eq!(paths, expected);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_recommendations_dedup_case_insensitively_and_expand_env_vars() {
+    let raw = |path: &str| RawRecommendation {
+        path: path.into(),
+        safety: "safe".into(),
+        reason: String::new(),
+    };
+    let local_raw = std::env::var("LOCALAPPDATA").unwrap();
+    let local = crate::platform::winpath::normalize(&local_raw).unwrap();
+    let recs = resolve_recommendations(
+        vec![
+            raw("C:/storage-saver-missing/Cache/"),
+            raw("c:\\storage-saver-missing\\cache"),
+            raw("%LOCALAPPDATA%\\storage-saver-missing-env"),
+            raw("%localappdata%/storage-saver-missing-env-2"),
+        ],
+        &|| false,
+    );
+    let mut paths: Vec<String> = recs.into_iter().map(|rec| rec.path).collect();
+    paths.sort();
+    let mut expected = vec![
+        "C:\\storage-saver-missing\\Cache".to_string(),
+        format!("{local}\\storage-saver-missing-env"),
+        format!("{local}\\storage-saver-missing-env-2"),
+    ];
+    expected.sort();
+    assert_eq!(paths, expected);
+}
+
+#[test]
+fn merge_path_preserves_and_deduplicates_entries() {
+    let a = std::env::temp_dir().join("cli-a");
+    let b = std::env::temp_dir().join("cli-b");
+    let existing = std::env::join_paths([&b, &a]).unwrap();
+    let merged = merge_path(vec![a.clone()], Some(&existing));
+    let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+    assert_eq!(parts, vec![a, b]);
+}
+
+#[cfg(windows)]
+#[test]
+fn augmented_path_drops_malformed_quoted_entries_without_wiping_path() {
+    let merged = merge_path(
+        vec![PathBuf::from("C:\\cli-bin")],
+        Some(OsStr::new("C:\\Windows\\System32;C:\\Bad\"Dir;C:\\Tools")),
+    );
+    let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+    assert_eq!(
+        parts,
+        vec![
+            PathBuf::from("C:\\cli-bin"),
+            PathBuf::from("C:\\Windows\\System32"),
+            PathBuf::from("C:\\Tools"),
+        ]
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn merge_path_handles_missing_existing_path() {
+    let a = PathBuf::from("/usr/local/bin");
+    let merged = merge_path(vec![a.clone()], Some(OsStr::new("")));
+    let _ = OsStr::new("");
+    let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+    assert_eq!(parts, vec![a]);
 }

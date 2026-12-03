@@ -1,6 +1,6 @@
 //! Browse one folder: list it, reuse stored totals, and walk only what is missing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -11,7 +11,7 @@ use super::listing::volume_listing;
 use super::lock;
 use super::tree::{MeasureError, Tree};
 use super::types::{ChildEntry, ScanEvent};
-use super::walk::{measure_tree, worker_count};
+use super::walk::{LinkSet, measure_tree, worker_count};
 use super::{SCAN_GENERATION, cancel_if_current, scan_cancelled, stored_for};
 use crate::platform::{self, list_children};
 
@@ -145,7 +145,7 @@ fn walk_folders(
     send: &mut impl FnMut(ScanEvent) -> bool,
 ) -> Option<HashMap<String, Tree>> {
     // Shared across the folders so a file linked from two of them counts once.
-    let links = Arc::new(Mutex::new(HashSet::new()));
+    let links = Arc::new(LinkSet::new());
     let workers = worker_count(folders.len());
     let queue = Mutex::new(folders);
     let mut walked = HashMap::new();
@@ -239,8 +239,8 @@ fn store_scan(
 /// A folder under the stored root replaces its old copy. Anything else becomes the new root.
 fn keep(stored: &mut Option<Tree>, fresh: Tree) {
     if let Some(tree) = stored.as_mut()
-        && fresh.root != tree.root
-        && fresh.root.starts_with(&tree.root)
+        && !platform::paths_equal(&fresh.root, &tree.root)
+        && platform::path_starts_with(&fresh.root, &tree.root)
     {
         if let Some(id) = tree.find(&fresh.root) {
             tree.replace(id, &fresh);

@@ -1,13 +1,9 @@
 //! Shared helpers for reading one folder.
 
-use std::fs::FileType;
-
 use super::types::ChildEntry;
 use crate::platform::{self, Volume};
 
-pub(crate) fn is_real_dir(file_type: &FileType) -> bool {
-    file_type.is_dir() && !file_type.is_symlink()
-}
+pub(crate) use crate::platform::is_real_dir;
 
 /// One row per volume, for a top level that lists disks instead of a folder.
 pub(crate) fn volume_listing() -> Vec<ChildEntry> {

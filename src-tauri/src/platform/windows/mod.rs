@@ -8,16 +8,19 @@ mod volumes;
 use std::env;
 use std::fs::Metadata;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_SYSTEM,
+};
 
 use super::{Notable, winpath};
 use crate::scan::ChildEntry;
 use crate::scan::tree::MeasureError;
 
 pub(crate) use bulk::read_dir_bulk;
-pub(crate) use process::{ChildHandle, prepare_command, terminate, track_child};
+pub(crate) use process::{ChildHandle, prepare_command, release_child, terminate, track_child};
 pub(crate) use recycle::{is_protected_path, move_to_trash, trash_dir_for};
 pub(crate) use volumes::{volume_summary, volumes};
 
@@ -28,6 +31,8 @@ pub(crate) const PROMPT_VIA_STDIN: bool = true;
 /// The path that lists every volume instead of a folder.
 pub(crate) const VIRTUAL_ROOT: Option<&str> = Some("");
 
+pub(crate) const TRASH_NAME: &str = "Recycle Bin";
+
 /// A path as sent by the frontend, in the form the rest of the backend expects. The top level
 /// stays empty.
 pub(crate) fn normalize_input(path: &str) -> Result<String, String> {
@@ -35,6 +40,46 @@ pub(crate) fn normalize_input(path: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     winpath::normalize(path).ok_or_else(|| format!("Unsupported path: {path}"))
+}
+
+pub(crate) fn path_key(path: &str) -> String {
+    path.to_lowercase()
+}
+
+pub(crate) fn component_eq(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn components_equal(a: Component<'_>, b: Component<'_>) -> bool {
+    match (a, b) {
+        (Component::Prefix(a), Component::Prefix(b)) => component_eq(
+            &a.as_os_str().to_string_lossy(),
+            &b.as_os_str().to_string_lossy(),
+        ),
+        (Component::Normal(a), Component::Normal(b)) => {
+            component_eq(&a.to_string_lossy(), &b.to_string_lossy())
+        }
+        _ => a == b,
+    }
+}
+
+pub(crate) fn strip_path_prefix<'a>(path: &'a Path, base: &Path) -> Option<&'a Path> {
+    let mut path_components = path.components();
+    for base_comp in base.components() {
+        let path_comp = path_components.next()?;
+        if !components_equal(path_comp, base_comp) {
+            return None;
+        }
+    }
+    Some(path_components.as_path())
+}
+
+pub(crate) fn paths_equal(a: &Path, b: &Path) -> bool {
+    strip_path_prefix(a, b).is_some_and(|rest| rest.as_os_str().is_empty())
+}
+
+pub(crate) fn path_starts_with(path: &Path, base: &Path) -> bool {
+    strip_path_prefix(path, base).is_some()
 }
 
 /// Stored trees are kept per volume: one for each drive letter, and 0 for anything else.
@@ -55,7 +100,57 @@ fn env_path(name: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    env_path("USERPROFILE")
+    env_path("USERPROFILE").or_else(|| {
+        let mut drive = env::var_os("HOMEDRIVE").filter(|value| !value.is_empty())?;
+        let path = env::var_os("HOMEPATH").filter(|value| !value.is_empty())?;
+        drive.push(path);
+        Some(PathBuf::from(drive))
+    })
+}
+
+pub(crate) fn fallback_home_dir() -> String {
+    env::var("SystemDrive")
+        .ok()
+        .filter(|drive| !drive.is_empty())
+        .map(|drive| {
+            if drive.ends_with('\\') {
+                drive
+            } else {
+                format!("{drive}\\")
+            }
+        })
+        .unwrap_or_else(|| "C:\\".into())
+}
+
+pub(crate) fn expand_path_prefix(path: &str) -> Option<String> {
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        let home = home_dir()?;
+        return Some(format!("{}\\{rest}", home.display()));
+    }
+    for var in ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP"] {
+        let prefix_len = var.len() + 2;
+        let Some(head) = path.get(..prefix_len) else {
+            continue;
+        };
+        if head.starts_with('%')
+            && head.ends_with('%')
+            && head[1..prefix_len - 1].eq_ignore_ascii_case(var)
+            && let Some(rest) = path
+                .get(prefix_len..)
+                .and_then(|s| s.strip_prefix('\\').or_else(|| s.strip_prefix('/')))
+            && let Some(base) = env_path(var)
+        {
+            return Some(format!("{}\\{rest}", base.display()));
+        }
+    }
+    None
+}
+
+pub(crate) fn is_real_dir(metadata: &Metadata) -> bool {
+    let file_type = metadata.file_type();
+    file_type.is_dir()
+        && !file_type.is_symlink()
+        && (metadata.file_attributes() & FILE_ATTRIBUTE_RECALL_ON_OPEN == 0)
 }
 
 /// List `root` from the same enumeration the walks use, so the rows add up to the walk totals.
@@ -141,6 +236,8 @@ pub(crate) fn cli_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = home_dir() {
         dirs.push(home.join(".local\\bin"));
+        dirs.push(home.join(".bun\\bin"));
+        dirs.push(home.join("scoop\\shims"));
     }
     if let Some(appdata) = env_path("APPDATA") {
         dirs.push(appdata.join("npm"));
@@ -148,6 +245,9 @@ pub(crate) fn cli_search_dirs() -> Vec<PathBuf> {
     if let Some(local) = env_path("LOCALAPPDATA") {
         dirs.push(local.join("cursor-agent"));
         dirs.push(local.join("Programs\\cursor-agent"));
+        dirs.push(local.join("pnpm"));
+        dirs.push(local.join("Volta\\bin"));
+        dirs.push(local.join("Microsoft\\WinGet\\Links"));
     }
     dirs
 }
@@ -164,9 +264,9 @@ pub(crate) const ADVISOR_RULES: &str = "You are the Storage Saver AI Advisor for
          1. Base your analysis on the scanned storage data below, and use your read-only file/directory tools if you need to inspect specific directories further.\n\
          2. Never attempt to delete, modify, or move files yourself. The user will review and move items to the Recycle Bin using Storage Saver's UI.\n\
          3. Clearly distinguish between:\n\
-            - `safe`: Safe to delete anytime without losing personal data (e.g. %LOCALAPPDATA%\\Temp, browser caches, npm/pip/cargo/nuget caches, C:\\Windows\\SoftwareDistribution\\Download, crash dumps, the Recycle Bin).\n\
+            - `safe`: Safe to delete anytime without losing personal data (e.g. %LOCALAPPDATA%\\Temp, browser caches, npm/pip/cargo/nuget caches, crash dumps).\n\
             - `caution`: Worth reviewing before deleting (e.g. large files in Downloads, old .exe/.msi/.zip installers, WSL/Docker/VM disk images (.vhdx), old project node_modules/target build folders, large videos).\n\
-            - System/protected paths (C:\\Windows, C:\\Program Files, C:\\ProgramData, pagefile.sys and hiberfil.sys) that should NOT be deleted.\n\
+            - System/protected paths (C:\\Windows, C:\\Program Files, C:\\ProgramData, C:\\Recovery, C:\\Boot, pagefile.sys, hiberfil.sys) and the Recycle Bin itself, which should NOT be deleted or included in the `recommendations` block (you may mention in prose that the user can empty the Recycle Bin or run Disk Cleanup in Windows Settings).\n\
          4. Mention concrete file/folder paths and their human-readable sizes in your explanation.\n\
          5. IMPORTANT: Whenever you recommend specific files or folders that the user can delete or review for deletion, include a fenced `recommendations` JSON block at the VERY END of your response in this exact format:\n\
          ```recommendations\n\

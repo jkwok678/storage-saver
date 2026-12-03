@@ -37,19 +37,31 @@ const DRIVE_ROOT_ENTRIES: &[&str] = &[
     "pagefile.sys",
     "hiberfil.sys",
     "swapfile.sys",
+    "bootmgr",
+    "bootnxt",
     "users",
     "users\\public",
+    "users\\default",
 ];
 
 /// The plain form of a path: `X:\folder\file`, upper-case drive letter, `\` separators, no
 /// trailing `\` except at a drive root. `None` for anything else, such as network paths,
-/// drive-relative paths, `..` and control characters.
+/// drive-relative paths, `..`, alternate data streams, and control characters.
 pub(crate) fn normalize(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.chars().any(|c| c < ' ') {
+    normalize_inner(input.trim())
+}
+
+/// Like `normalize`, without trimming leading or trailing whitespace. Used for paths already
+/// read from the file system, where a name may end in a space.
+pub(crate) fn normalize_exact(input: &str) -> Option<String> {
+    normalize_inner(input)
+}
+
+fn normalize_inner(input: &str) -> Option<String> {
+    if input.chars().any(char::is_control) {
         return None;
     }
-    let slashed = trimmed.replace('/', "\\");
+    let slashed = input.replace('/', "\\");
     let path = match slashed.strip_prefix(VERBATIM) {
         Some(rest) => {
             if rest
@@ -69,6 +81,9 @@ pub(crate) fn normalize(input: &str) -> Option<String> {
     }
     let tail = &path[2..];
     if !tail.is_empty() && !tail.starts_with('\\') {
+        return None;
+    }
+    if tail.contains(':') {
         return None;
     }
     let mut out = String::with_capacity(path.len());
@@ -142,6 +157,8 @@ pub(crate) fn is_protected(path: &str, env: &ProtectedEnv) -> bool {
     if rest.is_empty()
         || DRIVE_ROOT_ENTRIES.contains(&rest)
         || within(rest, "system volume information")
+        || within(rest, "recovery")
+        || within(rest, "boot")
     {
         return true;
     }
@@ -210,10 +227,22 @@ mod tests {
             "C:\\..",
             "C:\\a\nb",
             "C:\\a\u{0}b",
+            "C:\\a\u{7f}b",
+            "C:\\Windows:foo",
+            "C:\\file.txt::$DATA",
         ];
         for input in cases {
             assert_eq!(normalize(input), None, "{input:?}");
         }
+    }
+
+    #[test]
+    fn normalize_exact_preserves_trailing_space() {
+        assert_eq!(
+            normalize_exact("C:\\dir\\name ").as_deref(),
+            Some("C:\\dir\\name ")
+        );
+        assert_eq!(normalize_exact("  C:\\dir"), None);
     }
 
     #[test]
@@ -279,6 +308,13 @@ mod tests {
             "c:\\users",
             "d:\\users",
             "c:\\users\\public",
+            "c:\\users\\default",
+            "c:\\recovery",
+            "c:\\recovery\\windowsre\\winre.wim",
+            "c:\\boot",
+            "c:\\boot\\bcd",
+            "c:\\bootmgr",
+            "d:\\bootnxt",
             "c:\\users\\me",
             "c:\\users\\me\\desktop",
             "c:\\users\\me\\documents",
@@ -316,6 +352,10 @@ mod tests {
             "c:\\users\\me2",
             "c:\\users\\other",
             "c:\\users\\public\\documents",
+            "c:\\users\\default\\documents",
+            "c:\\recovery2",
+            "c:\\boot2",
+            "d:\\projects\\bootmgr",
             "c:\\data",
             "d:\\windows",
             "d:\\projects\\pagefile.sys",

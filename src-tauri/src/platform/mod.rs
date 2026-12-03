@@ -53,6 +53,7 @@ pub(crate) struct Volume {
     pub(crate) error: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn lowercase(path: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(path.to_string_lossy().to_lowercase())
 }

@@ -228,7 +228,7 @@ fn recycle_bin_items_refused() {
         move_plainly,
     )
     .unwrap_err();
-    assert_eq!(err, "Item is already in the Trash");
+    assert_eq!(err, "Item is already in the Recycle Bin");
     assert!(inside.exists());
 }
 
@@ -290,4 +290,153 @@ fn trash_dir_follows_the_drive_of_the_item() {
         trash_dir_for(Path::new("d:/data/x")).unwrap(),
         PathBuf::from("D:\\$Recycle.Bin")
     );
+}
+
+fn swap_ascii_case(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else if c.is_ascii_uppercase() {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn windows_case_insensitive_tree_lookup_and_trash_pruning() {
+    let root = TempDir::new();
+    let trash = TempDir::new();
+    let cache = root.0.join("CacheDir");
+    let keep_dir = root.0.join("KeepDir");
+    fs::create_dir(&cache).unwrap();
+    fs::create_dir(&keep_dir).unwrap();
+    let junk = cache.join("junk.bin");
+    let kept = keep_dir.join("kept.bin");
+    fs::write(&junk, vec![4u8; 64 * 1024]).unwrap();
+    fs::write(&kept, vec![5u8; 32 * 1024]).unwrap();
+    let junk_bytes = file_bytes(&junk);
+    let kept_bytes = file_bytes(&kept);
+
+    let stored = Mutex::new(None);
+    scan(&stored, &root.0, false);
+
+    let alt_root = PathBuf::from(swap_ascii_case(&root.0.to_string_lossy()));
+    let alt_cache = PathBuf::from(swap_ascii_case(&cache.to_string_lossy()));
+    let alt_junk = PathBuf::from(swap_ascii_case(&junk.to_string_lossy()));
+    {
+        let guard = lock(&stored);
+        let tree = guard.as_ref().unwrap();
+        assert!(tree.find(&alt_cache).is_some());
+        let listed = list_children(&root.0).unwrap();
+        let found = tree.find_children(&alt_root, &listed);
+        assert!(found.iter().any(|id| id.is_some()));
+    }
+
+    let stored_largest = Mutex::new(vec![
+        LargestFile {
+            name: "junk.bin".into(),
+            path: alt_junk.to_string_lossy().into_owned(),
+            bytes: junk_bytes,
+        },
+        LargestFile {
+            name: "kept.bin".into(),
+            path: kept.to_string_lossy().into_owned(),
+            bytes: kept_bytes,
+        },
+    ]);
+
+    let outcome =
+        trash_path_into(&alt_cache, &trash.0, &stored, &stored_largest, move_plainly).unwrap();
+    assert_eq!(outcome.freed_bytes, junk_bytes);
+    assert!(!cache.exists());
+
+    let guard = lock(&stored);
+    let tree = guard.as_ref().unwrap();
+    assert!(tree.find(&cache).is_none());
+    assert_eq!(tree.size_of(0).unwrap(), kept_bytes);
+    drop(guard);
+
+    let remaining = lock(&stored_largest);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].name, "kept.bin");
+}
+
+#[test]
+fn canonicalized_protected_path_via_junction_is_refused() {
+    let root = TempDir::new();
+    let trash = TempDir::new();
+    let windows_dir = PathBuf::from(format!("{}Windows", system_drive()));
+    let link = root.0.join("win-link");
+    let status = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&windows_dir)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+
+    let target = link.join("System32");
+    assert!(fs::symlink_metadata(&target).is_ok());
+    let err = trash_path_into(
+        &target,
+        &trash.0,
+        &Mutex::new(None),
+        &Mutex::new(Vec::new()),
+        move_plainly,
+    )
+    .unwrap_err();
+    assert!(err.contains("Refusing to move protected folder"), "{err}");
+}
+
+#[test]
+fn recycle_rejects_paths_at_or_above_shell_limit() {
+    let trash = TempDir::new();
+    let long_path = PathBuf::from(format!("C:\\{}\\{}", "a".repeat(130), "b".repeat(130)));
+    assert!(long_path.to_string_lossy().len() >= 260);
+    let err = platform::move_to_trash(&long_path, &trash.0).unwrap_err();
+    assert!(err.contains("too long"), "{err}");
+}
+
+#[test]
+fn track_child_and_terminate_kills_cmd_tree_without_hanging_pipes() {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut cmd = Command::new("cmd");
+    platform::prepare_command(&mut cmd);
+    cmd.args(["/C", "ping -n 30 127.0.0.1 >nul"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let handle = platform::track_child(&child);
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+    });
+
+    platform::terminate(&handle);
+    let _ = child.wait();
+    drop(handle);
+    out_thread.join().unwrap();
+    err_thread.join().unwrap();
+}
+
+#[test]
+fn advisor_rules_do_not_recommend_protected_paths_as_safe() {
+    assert!(platform::ADVISOR_RULES.contains("Windows"));
+    assert!(!platform::ADVISOR_RULES.contains("SoftwareDistribution\\Download"));
+    assert!(!platform::ADVISOR_RULES.contains("crash dumps, the Recycle Bin"));
+    assert!(platform::ADVISOR_RULES.contains("C:\\Recovery"));
+    assert!(platform::ADVISOR_RULES.contains("C:\\Boot"));
 }

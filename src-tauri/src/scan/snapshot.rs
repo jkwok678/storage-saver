@@ -160,7 +160,7 @@ pub(super) fn ranked_folders(
 /// Inspect a path on disk, returning `(allocated_bytes, is_dir)` if it exists.
 pub fn inspect_path_size(path: &Path) -> Option<(u64, bool)> {
     let metadata = fs::symlink_metadata(path).ok()?;
-    let is_dir = is_real_dir(&metadata.file_type());
+    let is_dir = is_real_dir(&metadata);
     if !is_dir {
         let bytes = if metadata.is_file() {
             allocated_bytes(path, &metadata)

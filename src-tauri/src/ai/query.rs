@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::ipc::Channel;
 
 use super::cli::{command_with_env, find_binary};
-use super::invocation::{PromptMode, TempPromptFile, claude_invocation, feed_stdin};
+use super::invocation::{
+    PromptMode, TempPromptFile, claude_invocation, cursor_invocation, feed_stdin,
+};
 use super::prompt::{build_conversation_prompt, build_system_instructions};
 use super::provider::{CLAUDE_EFFORTS, is_model_id};
 use super::recommend::{extract_recommendations, resolve_recommendations};
@@ -111,14 +113,13 @@ fn run_ai_query(
 
     let home_dir = platform::home_dir()
         .map(|home| home.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "/Users".into());
+        .unwrap_or_else(platform::fallback_home_dir);
     let work_dir = current_path
         .filter(|p| Path::new(p).is_dir())
         .unwrap_or(&home_dir);
 
     let mut prompt_file: Option<TempPromptFile> = None;
-    let mut stdin_text: Option<String> = None;
-    let mut cmd = match provider {
+    let (mut cmd, stdin_text) = match provider {
         "claude" => {
             let binary = find_binary(&["claude"]).ok_or_else(|| {
                 "Claude Code CLI (`claude`) was not found. Install Claude Code first.".to_string()
@@ -148,8 +149,7 @@ fn run_ai_query(
                 effort,
             );
             c.args(&invocation.args);
-            stdin_text = invocation.stdin;
-            c
+            (c, invocation.stdin)
         }
         "cursor" => {
             let binary = find_binary(&["cursor-agent", "agent"]).ok_or_else(|| {
@@ -161,25 +161,15 @@ fn run_ai_query(
             let combined = format!("{system_context}\n\n---\n\n{conversation_prompt}");
             let mut c = command_with_env(&binary);
             c.current_dir(work_dir);
-            c.args([
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--stream-partial-output",
-                "--mode",
-                "ask",
-                "--trust",
-                "--workspace",
+            let invocation = cursor_invocation(
+                platform::PROMPT_VIA_STDIN,
+                &combined,
+                &home_dir,
                 work_dir,
-            ]);
-            if work_dir != home_dir {
-                c.args(["--add-dir", &home_dir]);
-            }
-            if let Some(model) = model {
-                c.args(["--model", model]);
-            }
-            c.arg("--").arg(combined);
-            c
+                model,
+            );
+            c.args(&invocation.args);
+            (c, invocation.stdin)
         }
         other => return Err(format!("Unsupported AI provider: {other}")),
     };
@@ -196,17 +186,15 @@ fn run_ai_query(
         .spawn()
         .map_err(|err| format!("Failed to start {provider}: {err}"))?;
 
-    if let (Some(text), Some(stdin)) = (stdin_text, child.stdin.take()) {
-        feed_stdin(stdin, text);
-    }
-
     let handle = platform::track_child(&child);
     if let Ok(mut guard) = RUNNING_CHILD.lock() {
         *guard = Some(handle.clone());
     }
     // A stop that landed before the id was registered had no child to kill.
     if cancelled() {
-        let _ = child.kill();
+        platform::terminate(&handle);
+    } else if let (Some(text), Some(stdin)) = (stdin_text, child.stdin.take()) {
+        feed_stdin(stdin, text);
     }
 
     let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
@@ -231,7 +219,7 @@ fn run_ai_query(
     let reader = BufReader::new(stdout);
     for line in reader.lines() {
         if cancelled() {
-            let _ = child.kill();
+            platform::terminate(&handle);
             break;
         }
         let Ok(line) = line else { break };
@@ -246,7 +234,13 @@ fn run_ai_query(
 
     // Cleared before reaping, so a stop never signals a process id the system has reused.
     clear_running_child(&handle);
+    if cancelled() {
+        platform::terminate(&handle);
+    }
     let status = child.wait();
+    // Dropping the handle closes the job object before joining stderr, so orphaned grandchildren
+    // cannot keep the pipe open and deadlock the join.
+    platform::release_child(handle);
     drop(prompt_file);
     let status = status.map_err(|err| err.to_string())?;
     let stderr_output = stderr_thread.join().unwrap_or_default();

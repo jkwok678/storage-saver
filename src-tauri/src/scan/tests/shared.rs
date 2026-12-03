@@ -383,3 +383,13 @@ fn listing_the_top_level_stores_nothing() {
     ));
     assert!(STORED.iter().all(|slot| lock(slot).is_none()));
 }
+
+#[test]
+fn link_set_shards_and_deduplicates_keys() {
+    let set = super::walk::LinkSet::new();
+    for i in 0..128u64 {
+        assert!(set.insert((1, i)));
+        assert!(!set.insert((1, i)));
+        assert!(set.insert((2, i)));
+    }
+}

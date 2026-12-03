@@ -78,19 +78,14 @@ pub(super) fn resolve_recommendations(
 ) -> Vec<AiRecommendation> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let home = platform::home_dir();
 
     for raw in raw_recs {
         if cancelled() {
             break;
         }
         let mut path_str = raw.path.trim().to_string();
-        if let Some(rest) = path_str
-            .strip_prefix("~/")
-            .or_else(|| path_str.strip_prefix("~\\"))
-            && let Some(ref h) = home
-        {
-            path_str = format!("{}/{}", h.display(), rest);
+        if let Some(expanded) = platform::expand_path_prefix(&path_str) {
+            path_str = expanded;
         }
         if path_str.chars().any(char::is_control) {
             continue;
@@ -110,7 +105,7 @@ pub(super) fn resolve_recommendations(
         if path.components().any(|c| c == Component::ParentDir) || scan::is_protected_path(path) {
             continue;
         }
-        if !seen.insert(path_str.clone()) {
+        if !seen.insert(platform::path_key(&path_str)) {
             continue;
         }
         let path = Path::new(&path_str);

@@ -1,7 +1,7 @@
 //! Rank the largest files under a folder, counting each hard link once.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::BinaryHeap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,9 +13,9 @@ use tauri::ipc::Channel;
 use super::listing::is_real_dir;
 use super::lock;
 use super::types::{LargestEvent, LargestFile};
-use super::walk::walk_pool;
+use super::walk::{LinkSet, walk_pool};
 use super::{LARGEST_GENERATION, STORED_LARGEST, largest_cancelled};
-use crate::platform::{self, BulkEntry, FileKey, is_excluded, read_dir_bulk};
+use crate::platform::{self, BulkEntry, is_excluded, read_dir_bulk};
 
 pub(super) async fn scan_largest_files(
     path: String,
@@ -67,7 +67,13 @@ fn run_largest_scan(
                         }
                         last_scanned = scanned;
                         let files = scan_ref.snapshot();
-                        *lock(&STORED_LARGEST) = files.clone();
+                        {
+                            let mut stored = lock(&STORED_LARGEST);
+                            if largest_cancelled(generation) {
+                                break;
+                            }
+                            *stored = files.clone();
+                        }
                         if events.send(LargestEvent::Batch { files, scanned }).is_err() {
                             break;
                         }
@@ -89,7 +95,13 @@ fn run_largest_scan(
     }
     let scanned = scan.scanned.load(Ordering::Relaxed);
     let final_files = scan.snapshot();
-    *lock(&STORED_LARGEST) = final_files.clone();
+    {
+        let mut stored = lock(&STORED_LARGEST);
+        if largest_cancelled(generation) {
+            return Ok(());
+        }
+        *stored = final_files.clone();
+    }
     let _ = on_event.send(LargestEvent::Batch {
         files: final_files,
         scanned,
@@ -104,7 +116,7 @@ fn folder_root(path: &str) -> Result<PathBuf, String> {
         return Err("path must be absolute".into());
     }
     let metadata = fs::symlink_metadata(&root).map_err(|err| err.to_string())?;
-    if !is_real_dir(&metadata.file_type()) {
+    if !is_real_dir(&metadata) {
         return Err("path must be a folder".into());
     }
     Ok(root)
@@ -136,7 +148,7 @@ pub(super) struct LargestScan {
     limit: usize,
     files: Mutex<BinaryHeap<Reverse<RankedFile>>>,
     /// Hard links count once, as they do in folder sizes.
-    links: Mutex<HashSet<FileKey>>,
+    links: LinkSet,
     scanned: AtomicU64,
 }
 
@@ -145,7 +157,7 @@ impl LargestScan {
         Self {
             limit,
             files: Mutex::new(BinaryHeap::with_capacity(limit)),
-            links: Mutex::new(HashSet::new()),
+            links: LinkSet::new(),
             scanned: AtomicU64::new(0),
         }
     }
@@ -216,12 +228,9 @@ pub(super) fn largest_walk<'s>(
         BulkEntry::Other | BulkEntry::Error(_) => {}
     });
     folders.retain(|name| !is_excluded(&dir.join(name)));
-    if !keyed.is_empty() {
-        let mut set = lock(&scan.links);
-        for (key, name, bytes) in keyed {
-            if set.insert(key) {
-                files.push((name, bytes));
-            }
+    for (key, name, bytes) in keyed {
+        if scan.links.insert(key) {
+            files.push((name, bytes));
         }
     }
 

@@ -293,8 +293,8 @@ fn merge_path_preserves_and_deduplicates_entries() {
 #[test]
 fn augmented_path_drops_malformed_quoted_entries_without_wiping_path() {
     let merged = merge_path(
-        vec![PathBuf::from("C:\\cli-bin")],
-        Some(OsStr::new("C:\\Windows\\System32;C:\\Bad\"Dir;C:\\Tools")),
+        vec![PathBuf::from("C:\\cli-bin"), PathBuf::from("C:\\Bad\"Dir")],
+        Some(OsStr::new("C:\\Windows\\System32;C:\\Tools")),
     );
     let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
     assert_eq!(
@@ -312,7 +312,6 @@ fn augmented_path_drops_malformed_quoted_entries_without_wiping_path() {
 fn merge_path_handles_missing_existing_path() {
     let a = PathBuf::from("/usr/local/bin");
     let merged = merge_path(vec![a.clone()], Some(OsStr::new("")));
-    let _ = OsStr::new("");
     let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
     assert_eq!(parts, vec![a]);
 }

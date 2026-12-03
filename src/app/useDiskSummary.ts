@@ -11,13 +11,13 @@ export type DiskSummary = {
 /** Reads the capacity of the volume at `path` on mount, when it changes, and on `refresh`. */
 export function useDiskSummary(path: string) {
   const [result, setResult] = useState<{ path: string; summary: DiskSummary } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ path: string; message: string } | null>(null);
   const [run, setRun] = useState(0);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `run` re-reads on refresh.
   useEffect(() => {
     if (!runningInApp()) {
-      setError("Open Storage Saver to read this disk.");
+      setError({ path, message: "Open Storage Saver to read this disk." });
       return;
     }
     let active = true;
@@ -28,7 +28,7 @@ export function useDiskSummary(path: string) {
         setError(null);
       })
       .catch((reason: unknown) => {
-        if (active) setError(errorText(reason));
+        if (active) setError({ path, message: errorText(reason) });
       });
     return () => {
       active = false;
@@ -38,5 +38,5 @@ export function useDiskSummary(path: string) {
   const refresh = useCallback(() => setRun((current) => current + 1), []);
 
   const summary = result?.path === path ? result.summary : null;
-  return { summary, error, refresh };
+  return { summary, error: error?.path === path ? error.message : null, refresh };
 }

@@ -12,7 +12,11 @@ type Props = {
 };
 
 export function RecommendationCard({ rec, messageId, trash }: Props) {
-  const hasError = trash.trashError?.path === rec.path ? trash.trashError.message : null;
+  const { pathKey } = platform();
+  const hasError =
+    trash.trashError && pathKey(trash.trashError.path) === pathKey(rec.path)
+      ? trash.trashError.message
+      : null;
 
   return (
     <div className={`ai-rec-card ${isTrashed(rec, trash) ? "trashed" : ""} ${rec.safety}`}>
@@ -57,9 +61,22 @@ type ActionsProps = {
   trash: TrashState;
 };
 
+function trashedOutcome(
+  path: string,
+  trashedPaths: Map<string, TrashOutcome>,
+): TrashOutcome | undefined {
+  const { pathKey } = platform();
+  const key = pathKey(path);
+  return (
+    trashedPaths.get(key) ?? [...trashedPaths.entries()].find(([k]) => pathKey(k) === key)?.[1]
+  );
+}
+
 function RecActions({ rec, confirmKey, trash }: ActionsProps) {
   const { fileManager, trashName, trashTarget } = platform();
-  if (isTrashed(rec, trash)) return <TrashedInfo outcome={trash.trashedPaths.get(rec.path)} />;
+  if (isTrashed(rec, trash)) {
+    return <TrashedInfo outcome={trashedOutcome(rec.path, trash.trashedPaths)} />;
+  }
   if (!rec.exists) return <span className="ai-rec-missing">Not found on disk</span>;
   if (trash.confirmingTrash === confirmKey) {
     return <ConfirmTrash path={rec.path} trash={trash} />;
@@ -109,8 +126,8 @@ function TrashedInfo({ outcome }: { outcome: TrashOutcome | undefined }) {
 }
 
 function ConfirmTrash({ path, trash }: { path: string; trash: TrashState }) {
-  const isTrashing = trash.trashingPath === path;
-  const { trashName } = platform();
+  const { trashName, pathKey } = platform();
+  const isTrashing = trash.trashingPath !== null && pathKey(trash.trashingPath) === pathKey(path);
   return (
     <div className="ai-confirm-box">
       <span className="ai-confirm-msg">Move to {trashName}?</span>

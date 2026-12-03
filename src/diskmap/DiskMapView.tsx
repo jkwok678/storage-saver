@@ -2,7 +2,13 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useEffect, useRef, useState } from "react";
 import { type Entry, scanStatus } from "../browse/entries";
 import { Crumbs } from "../shared/Crumbs";
-import { errorText, isWithin, parentPath, runningInApp, type TrashedItem } from "../shared/format";
+import {
+  errorText,
+  isWithin,
+  runningInApp,
+  survivingParent,
+  type TrashedItem,
+} from "../shared/format";
 import "./diskmap.css";
 import { layoutSunburst, rootTotalBytes } from "./layout";
 import { SunburstChart } from "./SunburstChart";
@@ -72,7 +78,7 @@ function DiskMapView({ initialPath, onPathChange, available, trashed }: Props) {
     if (!trashed || trashed.seq === seenTrash.current) return;
     seenTrash.current = trashed.seq;
     if (isWithin(path, trashed.path)) {
-      const parent = parentPath(trashed.path);
+      const parent = survivingParent(path, trashed.path);
       setRequest({ path: parent, refresh: false });
       onPathChange(parent);
     } else if (isWithin(trashed.path, path)) {
@@ -95,6 +101,7 @@ function DiskMapView({ initialPath, onPathChange, available, trashed }: Props) {
   const showChart = !offline && !scanError && !isEmpty;
 
   const reveal = (revealPath: string) => {
+    if (!runningInApp()) return;
     revealItemInDir(revealPath).catch((reason: unknown) => setActionError(errorText(reason)));
   };
 

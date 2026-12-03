@@ -106,7 +106,7 @@ function LargestRow({ file, rank, maxBytes, onReveal }: LargestRowProps) {
       <button
         type="button"
         className="largest-row"
-        title={`${file.path}\nDouble-click or press Return to show in ${platform().fileManager}`}
+        title={`${file.path}\nDouble-click or press ${platform().enterKey} to show in ${platform().fileManager}`}
         onDoubleClick={() => onReveal(file.path)}
         onKeyDown={(event) => {
           if (event.key === "Enter") {

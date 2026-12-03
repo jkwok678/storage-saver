@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
 import { errorText, runningInApp } from "../shared/format";
+import { platform } from "../shared/platform";
 import type { TrashOutcome } from "./aiTypes";
 
 /** Reveal and move-to-Trash state for the recommended items. */
@@ -24,7 +25,7 @@ export function useTrash(onItemTrashed?: (path: string, freedBytes: number) => v
     setTrashError(null);
     try {
       const result = await invoke<TrashOutcome>("move_to_trash", { path });
-      setTrashedPaths((prev) => new Map(prev).set(path, result));
+      setTrashedPaths((prev) => new Map(prev).set(platform().pathKey(path), result));
       setConfirmingTrash(null);
       if (onItemTrashed) {
         onItemTrashed(path, result.freedBytes);

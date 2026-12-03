@@ -11,8 +11,10 @@ export type Platform = {
   trashName: string;
   /** Where "Move to" sends an item, phrased for a tooltip. */
   trashTarget: string;
+  enterKey: string;
   shortcutLabel: string;
   starterPrompts: string[];
+  pathKey: (path: string) => string;
   isSettingsShortcut: (event: KeyboardEvent) => boolean;
   breadcrumbs: (path: string) => Crumb[];
   parentPath: (path: string) => string;
@@ -42,9 +44,12 @@ const MAC: Platform = {
   fileManager: "Finder",
   trashName: "Trash",
   trashTarget: "macOS Trash",
+  enterKey: "Return",
   shortcutLabel: "⌘,",
   starterPrompts: [...COMMON_PROMPTS, "Find developer caches, DerivedData, and build artifacts"],
-  isSettingsShortcut: (event) => event.metaKey && event.key === ",",
+  pathKey: (path) => path,
+  isSettingsShortcut: (event) =>
+    event.metaKey && !event.ctrlKey && !event.altKey && event.key === ",",
   breadcrumbs(path) {
     const crumbs = [{ label: MAC.rootLabel, path: "/" }];
     let current = "";
@@ -74,6 +79,12 @@ const MAC: Platform = {
 
 const DRIVE_ROOT = /^[A-Za-z]:\\$/;
 
+function normalizeWindowsPath(path: string): string {
+  const slashed = path.replace(/\//g, "\\");
+  if (/^[A-Za-z]:\\+$/.test(slashed)) return `${slashed.slice(0, 2)}\\`;
+  return slashed.replace(/\\+$/, "");
+}
+
 const WINDOWS: Platform = {
   os: "windows",
   rootPath: "",
@@ -82,9 +93,12 @@ const WINDOWS: Platform = {
   fileManager: "File Explorer",
   trashName: "Recycle Bin",
   trashTarget: "the Recycle Bin",
+  enterKey: "Enter",
   shortcutLabel: "Ctrl+,",
   starterPrompts: [...COMMON_PROMPTS, "Find developer caches, temp files, and build artifacts"],
-  isSettingsShortcut: (event) => event.ctrlKey && event.key === ",",
+  pathKey: (path) => normalizeWindowsPath(path).toLowerCase(),
+  isSettingsShortcut: (event) =>
+    event.ctrlKey && !event.altKey && !event.metaKey && event.key === ",",
   breadcrumbs(path) {
     const crumbs = [{ label: WINDOWS.rootLabel, path: "" }];
     let current = "";
@@ -95,19 +109,23 @@ const WINDOWS: Platform = {
     return crumbs;
   },
   parentPath(path) {
-    if (path === "" || DRIVE_ROOT.test(path)) return "";
-    const parent = path.slice(0, path.lastIndexOf("\\"));
+    const normalized = normalizeWindowsPath(path);
+    if (normalized === "" || DRIVE_ROOT.test(normalized)) return "";
+    const slash = normalized.lastIndexOf("\\");
+    if (slash < 0) return "";
+    const parent = normalized.slice(0, slash);
     return parent.endsWith(":") ? `${parent}\\` : parent;
   },
   isWithin(path, ancestor) {
-    const lower = path.toLowerCase();
-    const base = ancestor.toLowerCase();
-    if (base === "" || base.endsWith("\\")) return lower.startsWith(base);
+    const lower = WINDOWS.pathKey(path);
+    const base = WINDOWS.pathKey(ancestor);
+    if (base === "") return true;
+    if (base.endsWith("\\")) return lower.startsWith(base);
     return lower === base || lower.startsWith(`${base}\\`);
   },
   isVolumeRoot: (path) => DRIVE_ROOT.test(path),
   isVirtualRoot: (path) => path === "",
-  volumeOf: (path) => (/^[A-Za-z]:/.test(path) ? `${path.slice(0, 2)}\\` : ""),
+  volumeOf: (path) => (/^[A-Za-z]:/.test(path) ? `${path[0].toUpperCase()}:\\` : ""),
   diskLabel: (volume) =>
     volume === "" ? "This PC disk usage" : `Disk usage of ${volume.replace(/\\$/, "")}`,
   restoreHint: (putBack) =>

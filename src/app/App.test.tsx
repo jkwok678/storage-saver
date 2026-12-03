@@ -6,7 +6,20 @@ import { useDiskSummary } from "./useDiskSummary";
 
 vi.mock("./useDiskSummary", () => ({ useDiskSummary: vi.fn() }));
 vi.mock("../browse/BrowseView", () => ({
-  default: ({ available }: { available: number | null }) => <p>browse {String(available)}</p>,
+  default: ({
+    available,
+    onPathChange,
+  }: {
+    available: number | null;
+    onPathChange: (path: string) => void;
+  }) => (
+    <div>
+      <p>browse {String(available)}</p>
+      <button type="button" onClick={() => onPathChange("C:\\Users\\me")}>
+        open windows folder
+      </button>
+    </div>
+  ),
 }));
 vi.mock("../largest/LargestFilesView", () => ({ default: () => <p>largest</p> }));
 vi.mock("../settings/SettingsView", () => ({ default: () => <p>settings</p> }));
@@ -151,5 +164,17 @@ describe("App on Windows", () => {
     expect(screen.queryByText("settings")).toBeNull();
     fireEvent.keyDown(window, { key: ",", ctrlKey: true });
     expect(screen.getByText("settings")).toBeTruthy();
+  });
+
+  it("updates disk_summary and meter label when navigating into C:\\Users\\me", () => {
+    vi.mocked(useDiskSummary).mockReturnValue({
+      summary: { total: 100 * GB, used: 25 * GB, available: 75 * GB },
+      error: null,
+      refresh,
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "open windows folder" }));
+    expect(useDiskSummary).toHaveBeenLastCalledWith("C:\\");
+    expect(screen.getByRole("meter", { name: "Disk usage of C:" })).toBeTruthy();
   });
 });

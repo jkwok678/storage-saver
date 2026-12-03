@@ -168,9 +168,38 @@ describe("DiskMapView on Windows", () => {
   it("navigates from a drive back up to This PC", () => {
     scanState();
     const onPathChange = vi.fn();
-    render(<DiskMapView initialPath="C:\\" onPathChange={onPathChange} available={null} />);
+    render(<DiskMapView initialPath={"C:\\"} onPathChange={onPathChange} available={null} />);
     fireEvent.click(screen.getByRole("button", { name: "This PC" }));
     expect(onPathChange).toHaveBeenCalledWith("");
     expect(vi.mocked(useSunburstScan).mock.lastCall?.[0].path).toBe("");
+  });
+
+  it("handles Windows trashed updates case-insensitively while preserving casing", () => {
+    scanState();
+    const onPathChange = vi.fn();
+    const { rerender } = render(
+      <DiskMapView initialPath={"C:\\Users\\Alice"} onPathChange={onPathChange} available={null} />,
+    );
+    rerender(
+      <DiskMapView
+        initialPath={"C:\\Users\\Alice"}
+        onPathChange={onPathChange}
+        available={null}
+        trashed={{ path: "c:\\users\\alice\\file.txt", seq: 1 }}
+      />,
+    );
+    expect(onPathChange).not.toHaveBeenCalled();
+    expect(vi.mocked(useSunburstScan).mock.lastCall?.[0].path).toBe("C:\\Users\\Alice");
+
+    rerender(
+      <DiskMapView
+        initialPath={"C:\\Users\\Alice"}
+        onPathChange={onPathChange}
+        available={null}
+        trashed={{ path: "c:\\users\\alice", seq: 2 }}
+      />,
+    );
+    expect(onPathChange).toHaveBeenCalledWith("C:\\Users");
+    expect(vi.mocked(useSunburstScan).mock.lastCall?.[0].path).toBe("C:\\Users");
   });
 });

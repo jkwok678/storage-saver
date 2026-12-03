@@ -122,7 +122,7 @@ function readParagraph(lines: string[], at: number): Read {
 
 /** Read the markdown the AI writes line by line: lists need not follow a blank line. */
 function parseMarkdown(text: string): Block[] {
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   const blocks: Block[] = [];
   let at = 0;
   while (at < lines.length) {

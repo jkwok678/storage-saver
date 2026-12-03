@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { breadcrumbs, errorText, formatBytes, formatDate, kindOf, parentPath } from "./format";
+import {
+  breadcrumbs,
+  errorText,
+  formatBytes,
+  formatDate,
+  kindOf,
+  parentPath,
+  survivingParent,
+} from "./format";
+import { useWindowsUserAgent } from "./testPlatform";
 
 describe("formatBytes", () => {
   it("keeps whole bytes below 1 KB", () => {
@@ -60,8 +69,43 @@ describe("kindOf", () => {
     ["trailing.", false, "Document"],
     ["clip.MOV", false, "QuickTime movie"],
     ["data.parquet", false, "PARQUET file"],
+    ["archive.7z", false, "7-Zip archive"],
+    ["run.bat", false, "Windows batch file"],
+    ["script.cmd", false, "Windows command script"],
+    ["lib.dll", false, "Dynamic link library"],
+    ["setup.exe", false, "Windows application"],
+    ["disc.iso", false, "Disk image"],
+    ["app.lnk", false, "Windows shortcut"],
+    ["install.msi", false, "Windows installer"],
+    ["deploy.ps1", false, "PowerShell script"],
+    ["disk.vhdx", false, "Virtual hard disk"],
   ])("%s → %s", (name, isDir, kind) => {
     expect(kindOf(name, isDir)).toBe(kind);
+  });
+});
+
+describe("kindOf on Windows", () => {
+  useWindowsUserAgent();
+
+  it("distinguishes drives from folders", () => {
+    expect(kindOf("Local Disk (C:)", true, "C:\\")).toBe("Drive");
+    expect(kindOf("Users", true, "C:\\Users")).toBe("Folder");
+  });
+});
+
+describe("survivingParent", () => {
+  it("walks up to the closest surviving ancestor", () => {
+    expect(survivingParent("/Users/me/sub", "/Users/me")).toBe("/Users");
+    expect(survivingParent("/", "/")).toBe("/");
+  });
+
+  describe("on Windows", () => {
+    useWindowsUserAgent();
+
+    it("preserves browsed casing when matching case-insensitively", () => {
+      expect(survivingParent("C:\\Users\\Me\\Sub", "c:\\users\\me")).toBe("C:\\Users");
+      expect(survivingParent("C:\\Users", "")).toBe("");
+    });
   });
 });
 

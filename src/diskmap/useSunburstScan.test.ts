@@ -297,4 +297,17 @@ describe("useSunburstScan on Windows", () => {
     });
     expect(calls).toHaveLength(1);
   });
+
+  it("enqueues child folders when scanning a Windows drive root", () => {
+    const calls = captureStarts();
+    renderScan({ path: "C:\\", refresh: false });
+    const users = { ...entry("Users", 5e10), path: "C:\\Users" };
+    act(() => {
+      calls[0].h.onStarted([users]);
+      calls[0].h.onSized({ path: "C:\\Users", bytes: 5e10, error: null });
+      calls[0].h.onDone();
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].req).toEqual({ path: "C:\\Users", refresh: false });
+  });
 });

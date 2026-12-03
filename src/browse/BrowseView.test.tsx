@@ -127,8 +127,38 @@ describe("BrowseView on Windows", () => {
     render(<BrowseView initialPath="" onPathChange={onPathChange} available={null} />);
     expect(screen.getByText("This PC", { selector: ".current" })).toBeTruthy();
     expect(rowNames()).toEqual(["Local Disk (C:)›"]);
-    fireEvent.doubleClick(screen.getByText("Local Disk (C:)").closest("tr") as HTMLElement);
+    const driveRow = screen.getByText("Local Disk (C:)").closest("tr") as HTMLElement;
+    expect(within(driveRow).getByText("Drive")).toBeTruthy();
+    fireEvent.doubleClick(driveRow);
     expect(onPathChange).toHaveBeenCalledWith("C:\\");
     expect(screen.getByRole("button", { name: "This PC" })).toBeTruthy();
+  });
+
+  it("navigates up preserving casing when current folder is trashed, and re-scans on child trash", () => {
+    const onPathChange = vi.fn();
+    const { rerender } = render(
+      <BrowseView initialPath={"C:\\Users\\Me"} onPathChange={onPathChange} available={null} />,
+    );
+    rerender(
+      <BrowseView
+        initialPath={"C:\\Users\\Me"}
+        onPathChange={onPathChange}
+        available={null}
+        trashed={{ path: "c:\\users\\me\\temp.log", seq: 1 }}
+      />,
+    );
+    expect(onPathChange).not.toHaveBeenCalled();
+    expect(lastRequest()).toEqual({ path: "C:\\Users\\Me", refresh: false });
+
+    rerender(
+      <BrowseView
+        initialPath={"C:\\Users\\Me"}
+        onPathChange={onPathChange}
+        available={null}
+        trashed={{ path: "c:\\users\\me", seq: 2 }}
+      />,
+    );
+    expect(onPathChange).toHaveBeenCalledWith("C:\\Users");
+    expect(lastRequest()).toEqual({ path: "C:\\Users", refresh: false });
   });
 });

@@ -5,7 +5,7 @@ import {
   formatDate,
   isWithin,
   kindOf,
-  parentPath,
+  survivingParent,
   type TrashedItem,
 } from "../shared/format";
 import { FileIcon, FolderIcon } from "../shared/icons";
@@ -59,7 +59,7 @@ function BrowseView({ initialPath, onPathChange, available, trashed }: Props) {
     if (!trashed || trashed.seq === seenTrash.current) return;
     seenTrash.current = trashed.seq;
     if (isWithin(path, trashed.path)) {
-      const parent = parentPath(trashed.path);
+      const parent = survivingParent(path, trashed.path);
       setSelected(null);
       setRequest({ path: parent, refresh: false });
       onPathChange(parent);
@@ -196,7 +196,7 @@ function EntryRow({ entry, selected, onSelect, onOpen }: EntryRowProps) {
       </th>
       <td className="modified-cell">{formatDate(entry.modified)}</td>
       <td className={entry.error ? "size-cell error" : "size-cell"}>{sizeText(entry)}</td>
-      <td className="kind-cell">{kindOf(entry.name, entry.isDir)}</td>
+      <td className="kind-cell">{kindOf(entry.name, entry.isDir, entry.path)}</td>
     </tr>
   );
 }

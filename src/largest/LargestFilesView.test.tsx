@@ -94,10 +94,19 @@ describe("LargestFilesView", () => {
 describe("LargestFilesView on Windows", () => {
   useWindowsUserAgent();
 
-  it("names this PC and File Explorer", () => {
-    scanState({ files, scanning: true, scanned: 3 });
+  const winFiles = [
+    { name: "movie.mov", path: "C:\\Users\\me\\movie.mov", bytes: 4096 },
+    { name: "pagefile.sys", path: "D:\\pagefile.sys", bytes: 1024 },
+  ];
+
+  it("names this PC, File Explorer, Enter, and Windows parent paths", () => {
+    scanState({ files: winFiles, scanning: true, scanned: 3 });
     render(<LargestFilesView />);
     expect(screen.getByText(/Scanning this PC/)).toBeTruthy();
     expect(screen.getByText("Double-click a file to show it in File Explorer")).toBeTruthy();
+    expect(screen.getByText("C:\\Users\\me")).toBeTruthy();
+    expect(screen.getByText("D:\\")).toBeTruthy();
+    const row = screen.getByText("movie.mov").closest("button") as HTMLButtonElement;
+    expect(row.title).toContain("press Enter to show in File Explorer");
   });
 });

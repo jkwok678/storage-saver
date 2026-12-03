@@ -12,14 +12,17 @@ const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", { key: ","
 describe("platform on macOS", () => {
   it("describes the Mac", () => {
     const p = platform();
-    expect([p.os, p.rootPath, p.rootLabel, p.machine, p.fileManager, p.trashName]).toEqual([
-      "macos",
-      "/",
-      "This Mac",
-      "Mac",
-      "Finder",
-      "Trash",
-    ]);
+    expect([
+      p.os,
+      p.rootPath,
+      p.rootLabel,
+      p.machine,
+      p.fileManager,
+      p.trashName,
+      p.trashTarget,
+      p.enterKey,
+    ]).toEqual(["macos", "/", "This Mac", "Mac", "Finder", "Trash", "macOS Trash", "Return"]);
+    expect(p.pathKey("/Users/Me/")).toBe("/Users/Me/");
     expect(p.diskLabel("/")).toBe("Boot disk usage");
     expect(p.starterPrompts).toContain("Find developer caches, DerivedData, and build artifacts");
     expect(p.restoreHint(true)).toBe("Restore it with Put Back in Finder.");
@@ -73,6 +76,7 @@ describe("platform on macOS", () => {
   it.each([
     [{ metaKey: true }, true],
     [{ ctrlKey: true }, false],
+    [{ metaKey: true, altKey: true }, false],
     [{ metaKey: true, key: "." }, false],
   ])("settings shortcut %j is %s", (init, expected) => {
     expect(platform().isSettingsShortcut(key(init))).toBe(expected);
@@ -85,19 +89,40 @@ describe("platform on Windows", () => {
 
   it("describes the PC", () => {
     const p = platform();
-    expect([p.os, p.rootPath, p.rootLabel, p.machine, p.fileManager, p.trashName]).toEqual([
+    expect([
+      p.os,
+      p.rootPath,
+      p.rootLabel,
+      p.machine,
+      p.fileManager,
+      p.trashName,
+      p.trashTarget,
+      p.enterKey,
+    ]).toEqual([
       "windows",
       "",
       "This PC",
       "PC",
       "File Explorer",
       "Recycle Bin",
+      "the Recycle Bin",
+      "Enter",
     ]);
     expect(p.diskLabel("")).toBe("This PC disk usage");
     expect(p.diskLabel("C:\\")).toBe("Disk usage of C:");
     expect(p.starterPrompts).toContain("Find developer caches, temp files, and build artifacts");
     expect(p.restoreHint(true)).toBe("Restore it from the Recycle Bin.");
     expect(p.restoreHint(false)).toMatch(/Recycle Bin/);
+  });
+
+  it.each([
+    ["C:\\Users\\Me\\", "c:\\users\\me"],
+    ["C:/Users/Me/", "c:\\users\\me"],
+    ["C:\\", "c:\\"],
+    ["C:/", "c:\\"],
+    ["", ""],
+  ])("pathKey(%j) is %j", (path, expected) => {
+    expect(platform().pathKey(path)).toBe(expected);
   });
 
   it.each([
@@ -124,8 +149,12 @@ describe("platform on Windows", () => {
 
   it.each([
     ["C:\\Users\\me", "C:\\Users"],
+    ["C:\\Users\\me\\", "C:\\Users"],
+    ["C:/Users/me", "C:\\Users"],
     ["C:\\Users", "C:\\"],
     ["C:\\", ""],
+    ["C:", ""],
+    ["file.txt", ""],
     ["", ""],
   ])("parent of %j is %j", (path, parent) => {
     expect(platform().parentPath(path)).toBe(parent);
@@ -133,9 +162,12 @@ describe("platform on Windows", () => {
 
   it.each([
     ["C:\\a\\b", "C:\\a", true],
+    ["C:\\a\\b", "C:\\a\\", true],
+    ["C:/a/b", "C:/a", true],
     ["c:\\A\\B", "C:\\a", true],
     ["C:\\a", "C:\\a", true],
     ["C:\\ab", "C:\\a", false],
+    ["C:\\ab", "C:\\a\\", false],
     ["C:\\a", "C:\\", true],
     ["D:\\a", "C:\\", false],
     ["C:\\a", "", true],
@@ -156,6 +188,7 @@ describe("platform on Windows", () => {
 
   it.each([
     ["C:\\Users\\me", "C:\\"],
+    ["c:\\Users\\me", "C:\\"],
     ["D:\\", "D:\\"],
     ["", ""],
   ])("volumeOf(%j) is %j", (path, volume) => {
@@ -171,6 +204,8 @@ describe("platform on Windows", () => {
 
   it.each([
     [{ ctrlKey: true }, true],
+    [{ ctrlKey: true, altKey: true }, false],
+    [{ ctrlKey: true, metaKey: true }, false],
     [{ metaKey: true }, false],
     [{ ctrlKey: true, key: "." }, false],
   ])("settings shortcut %j is %s", (init, expected) => {

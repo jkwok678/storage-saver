@@ -1,10 +1,11 @@
-# Tauri + React + Typescript
+# Storage Saver
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Desktop disk usage analyzer and cleanup assistant for macOS and Windows, built with Tauri, React, and TypeScript.
 
-## Recommended IDE Setup
-
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+- **Browse**: folder-by-folder size table with sorting and live directory measurements.
+- **Disk Map**: interactive sunburst chart of nested folders and free space.
+- **Largest Files**: streaming whole-disk scan of the largest files on your machine.
+- **AI Advisor**: read-only cleanup recommendations powered by your local Claude Code or Cursor CLI subscription, with safe move-to-Trash / Recycle Bin actions.
 
 ## Platforms
 

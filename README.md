@@ -19,6 +19,19 @@ Storage Saver runs on macOS and Windows 10/11 (x64).
 Building on Windows needs the Visual Studio Build Tools with the "Desktop development with C++"
 workload and the Rust MSVC toolchain. The installer bootstraps WebView2 if it is missing.
 
+## Native UI preview
+
+`crates/app` is a native UI built with [GPUI Kit](https://gpui-kit.com), meant to replace the Tauri
+app once it covers every view. So far it has the Disk Map. The scanning and AI code both apps use is
+in `crates/core`.
+
+```sh
+cargo run -p storage-saver-gpui              # opens the boot disk (macOS) or This PC (Windows)
+cargo run -p storage-saver-gpui -- ~/Code    # opens a folder
+```
+
+`rust-toolchain.toml` pins the Rust version because GPUI needs a recent one. Full Xcode is not needed.
+
 ## Dependency policy
 
 `pnpm-workspace.yaml` sets `minimumReleaseAge` so pnpm only installs versions published at least

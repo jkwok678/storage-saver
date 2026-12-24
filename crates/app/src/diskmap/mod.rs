@@ -8,5 +8,4 @@ mod scan;
 mod tests;
 mod view;
 
-pub use scan::CoreBackend;
 pub use view::DiskMapView;

@@ -1,18 +1,17 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point, TestAppContext,
     VisualTestContext, point, px,
 };
-use storage_saver_core::scan::{ChildEntry, ScanEvent};
+use storage_saver_core::scan::ChildEntry;
 
 use super::geometry::{MAX_RINGS, VIEWBOX, hit_test, polar, ring};
 use super::layout::{LayoutNode, Listings, SliceKind, layout_sunburst};
-use super::scan::Backend;
 use super::view::DiskMapView;
 use crate::paths::Os;
+use crate::test_support::{FakeBackend, native, open_view};
 
 fn entry(path: &str, is_dir: bool, bytes: Option<u64>) -> ChildEntry {
     ChildEntry {
@@ -202,75 +201,13 @@ mod layout_rules {
     }
 }
 
-/// `path` as this system writes it, so that it splits into the same folders everywhere.
-fn native(path: &str) -> String {
-    match Os::current() {
-        Os::Windows if !path.is_empty() => format!("C:{}", path.replace('/', "\\")),
-        _ => path.into(),
-    }
-}
-
-/// Answers from fixed listings and records what was asked.
-#[derive(Default)]
-struct FakeBackend {
-    listings: HashMap<String, Vec<ChildEntry>>,
-    scans: Mutex<Vec<(String, bool)>>,
-}
-
-impl FakeBackend {
-    fn new(listings: Vec<(&str, Vec<ChildEntry>)>) -> Arc<Self> {
-        Arc::new(Self {
-            listings: listings
-                .into_iter()
-                .map(|(path, entries)| (native(path), entries))
-                .collect(),
-            scans: Mutex::default(),
-        })
-    }
-
-    fn take_scans(&self) -> Vec<(String, bool)> {
-        std::mem::take(&mut *self.scans.lock().unwrap())
-    }
-}
-
-impl Backend for FakeBackend {
-    fn scan(
-        &self,
-        path: &str,
-        refresh: bool,
-        on_event: &mut dyn FnMut(ScanEvent) -> bool,
-    ) -> Result<(), String> {
-        self.scans.lock().unwrap().push((path.into(), refresh));
-        let entries = self.listings.get(path).ok_or("No such folder")?;
-        // Folder sizes arrive after the listing, as they do from a real walk.
-        let started = entries
-            .iter()
-            .cloned()
-            .map(|mut entry| {
-                entry.bytes = entry.bytes.filter(|_| !entry.is_dir);
-                entry
-            })
-            .collect();
-        on_event(ScanEvent::Started { entries: started });
-        for entry in entries.iter().filter(|entry| entry.is_dir) {
-            on_event(ScanEvent::Sized {
-                path: entry.path.clone(),
-                bytes: entry.bytes.unwrap_or(0),
-                error: entry.error.clone(),
-            });
-        }
-        on_event(ScanEvent::Done);
-        Ok(())
-    }
-
-    fn available(&self, _: &str) -> Option<u64> {
-        Some(1000)
-    }
+fn fake(listings: Vec<(&str, Vec<ChildEntry>)>) -> Arc<FakeBackend> {
+    Arc::new(FakeBackend::with_listings(listings))
 }
 
 /// `/r` holds a (mostly `/r/a/c`), b, an unreadable folder and one too narrow for a ring.
 fn sample() -> Arc<FakeBackend> {
-    FakeBackend::new(vec![
+    fake(vec![
         (
             "/r",
             vec![
@@ -296,16 +233,11 @@ fn open<'a>(
     path: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<DiskMapView>, &'a mut VisualTestContext) {
-    cx.update(crate::init);
-    let (backend, path) = (backend.clone(), native(path));
-    let mut view = None;
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let disk_map = cx.new(|cx| DiskMapView::new(backend, path, window, cx));
-        view = Some(disk_map.clone());
-        gpui_kit::base::Root::new(disk_map, window, cx)
+    let (view, cx) = open_view(backend.clone(), &native(path), cx, DiskMapView::new);
+    view.update_in(cx, |view, window, cx| {
+        view.focus_handle(cx).focus(window, cx);
     });
-    cx.run_until_parked();
-    (view.unwrap(), cx)
+    (view, cx)
 }
 
 fn centre_of(name: &str, view: &Entity<DiskMapView>, cx: &mut VisualTestContext) -> Point<Pixels> {
@@ -327,7 +259,7 @@ fn press(keys: &str, cx: &mut VisualTestContext) {
 }
 
 fn path(view: &Entity<DiskMapView>, cx: &VisualTestContext) -> String {
-    view.read_with(cx, |view, _| view.path.clone())
+    view.read_with(cx, |view, cx| view.path(cx).to_string())
 }
 
 #[gpui_kit::test]
@@ -347,7 +279,7 @@ fn scans_the_root_then_each_folder_wide_enough_for_a_ring(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn the_top_level_lists_volumes_without_walking_into_them(cx: &mut TestAppContext) {
-    let backend = FakeBackend::new(vec![(
+    let backend = fake(vec![(
         "",
         vec![file(&native("/ignored"), 1), dir(&native("/"), 5000)],
     )]);
@@ -434,7 +366,7 @@ fn a_new_scan_replaces_one_still_running(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn problems_are_shown_in_place_of_the_chart(cx: &mut TestAppContext) {
-    let backend = FakeBackend::new(vec![("/empty", vec![])]);
+    let backend = fake(vec![("/empty", vec![])]);
     let (view, cx) = open(&backend, "/empty", cx);
     let message = |cx: &VisualTestContext| view.read_with(cx, |view, cx| view.message(cx));
     assert_eq!(message(cx).as_deref(), Some("This folder is empty."));
@@ -444,4 +376,23 @@ fn problems_are_shown_in_place_of_the_chart(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(message(cx).as_deref(), Some("No such folder"));
+}
+
+#[gpui_kit::test]
+fn trashing_the_open_folder_goes_to_the_one_above(cx: &mut TestAppContext) {
+    let backend = sample();
+    let (view, cx) = open(&backend, "/r/a/c", cx);
+    let state = view.read_with(cx, |view, _| view.state.clone());
+    backend.take_scans();
+
+    let trash = |item: &str, cx: &mut VisualTestContext| {
+        state.update(cx, |state, cx| state.item_trashed(&native(item), cx));
+        cx.run_until_parked();
+        backend.take_scans().first().map(|(path, _)| path.clone())
+    };
+    assert_eq!(trash("/r/a/c", cx), Some(native("/r/a")));
+    assert_eq!(path(&view, cx), native("/r/a"));
+    // Something inside the open folder only needs it listed again.
+    assert_eq!(trash("/r/a/f.txt", cx), Some(native("/r/a")));
+    assert_eq!(trash("/elsewhere", cx), None);
 }

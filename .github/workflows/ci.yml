@@ -9,6 +9,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_PACKAGER_VERSION: 0.11.8
+
 jobs:
   typecheck:
     name: tsc
@@ -181,4 +184,65 @@ jobs:
         with:
           name: storage-saver-windows
           path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  build-native:
+    name: Native build
+    needs:
+      - typecheck
+      - biome
+      - test
+      - fallow-dead-code
+      - fallow-dupes
+      - fallow-health
+      - rust-fmt
+      - rust-clippy
+      - rust-test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-native
+      - run: cargo install --locked --version "$CARGO_PACKAGER_VERSION" cargo-packager
+      - run: cargo build --release --locked -p storage-saver-gpui
+      # Ad-hoc signed .app + .dmg, set up in crates/app/Cargo.toml.
+      - run: cargo packager --release -p storage-saver-gpui --formats app,dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: storage-saver-native-macos
+          path: target/release/native/*.dmg
+          if-no-files-found: error
+
+  build-native-windows:
+    name: Native build (Windows)
+    needs:
+      - typecheck
+      - biome
+      - test
+      - fallow-dead-code
+      - fallow-dupes
+      - fallow-health
+      - rust-fmt
+      - rust-clippy
+      - rust-test
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-native-windows
+      - run: cargo install --locked --version "$CARGO_PACKAGER_VERSION" cargo-packager
+      - run: cargo build --release --locked -p storage-saver-gpui
+      # Unsigned per-user NSIS installer, set up in crates/app/Cargo.toml.
+      - run: cargo packager --release -p storage-saver-gpui --formats nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: storage-saver-native-windows
+          path: target/release/native/*-setup.exe
           if-no-files-found: error

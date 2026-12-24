@@ -65,16 +65,16 @@ impl DiskMapView {
         let zoomable = hovered.is_some_and(|node| node.clickable);
 
         let scan = self.scan.read(cx);
-        let total = total_bytes(scan.entries(&self.path));
+        let total = total_bytes(scan.entries(self.path(cx)));
         let size = if scan.root_scanning && total == 0 {
             "Measuring…".to_string()
         } else {
             format_bytes(total)
         };
         let name = Os::current()
-            .breadcrumbs(&self.path)
+            .breadcrumbs(self.path(cx))
             .pop()
-            .map_or_else(|| self.path.clone(), |crumb| crumb.label);
+            .map_or_else(|| self.path(cx).to_string(), |crumb| crumb.label);
 
         let slices = Slices {
             nodes: self.nodes.clone(),

@@ -21,7 +21,7 @@ use tauri::ipc::Channel;
 use crate::platform;
 
 pub use snapshot::{inspect_path_size, storage_snapshot};
-pub use trash::{is_protected_path, trash_path_into};
+pub use trash::{credential_paths, is_protected_path, trash_path_into};
 pub use tree::Tree;
 pub use types::{
     ChildEntry, DiskSummary, LargestEvent, LargestFile, ScanEvent, SnapshotItem, StorageSnapshot,

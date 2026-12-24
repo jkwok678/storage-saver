@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicU64 as StdAtomic;
 use super::directory::{scan_into, scan_virtual_root};
 use super::largest::{LargestScan, largest_walk};
 use super::listing::volume_entry;
-use super::snapshot::{notable_item, ranked_folders};
+use super::snapshot::{notable_item, ranked_folders, ranked_totals};
 use super::trash::move_into_trash;
 use super::tree::MeasureError;
 use super::walk::{measure_tree, walk_pool};

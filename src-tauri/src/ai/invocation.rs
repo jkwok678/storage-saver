@@ -12,11 +12,14 @@ use crate::platform;
 
 /// How the prompts are handed to the CLI.
 pub(super) enum PromptMode<'a> {
-    /// Both prompts are arguments.
-    Argv,
-    /// The system prompt is read from `system_file` and the conversation from stdin, which keeps
-    /// the command line short. Windows caps it far below what a prompt needs.
-    Stdin { system_file: &'a Path },
+    /// Both prompts and the settings are arguments.
+    Argv { settings: &'a str },
+    /// The system prompt and settings are read from files and the conversation from stdin, which
+    /// keeps the command line short. Windows caps it far below what a prompt needs.
+    Stdin {
+        system_file: &'a Path,
+        settings_file: &'a Path,
+    },
 }
 
 pub(super) struct Invocation {
@@ -41,6 +44,8 @@ pub(super) fn claude_invocation(
         "--verbose",
         "--include-partial-messages",
         "--no-session-persistence",
+        // The user's own setup would bring in CLAUDE.md, hooks, and MCP tools such as mail.
+        "--safe-mode",
         "--tools",
         "Read,Glob,Grep",
         "--allowedTools",
@@ -51,8 +56,15 @@ pub(super) fn claude_invocation(
     .map(OsString::from)
     .into();
     match &mode {
-        PromptMode::Argv => args.extend(["--system-prompt".into(), system.into()]),
-        PromptMode::Stdin { system_file } => {
+        PromptMode::Argv { settings } => {
+            args.extend(["--settings".into(), settings.into()]);
+            args.extend(["--system-prompt".into(), system.into()]);
+        }
+        PromptMode::Stdin {
+            system_file,
+            settings_file,
+        } => {
+            args.extend(["--settings".into(), (*settings_file).into()]);
             args.extend(["--system-prompt-file".into(), (*system_file).into()]);
         }
     }
@@ -67,7 +79,7 @@ pub(super) fn claude_invocation(
         args.extend(["--effort".into(), effort.into()]);
     }
     let stdin = match mode {
-        PromptMode::Argv => {
+        PromptMode::Argv { .. } => {
             args.extend(["--".into(), conversation.into()]);
             None
         }
@@ -79,6 +91,7 @@ pub(super) fn claude_invocation(
 pub(super) fn cursor_invocation(
     prompt_via_stdin: bool,
     combined: &str,
+    workspace: &Path,
     home_dir: &str,
     work_dir: &str,
     model: Option<&str>,
@@ -91,13 +104,13 @@ pub(super) fn cursor_invocation(
         "--mode",
         "ask",
         "--trust",
-        "--workspace",
-        work_dir,
     ]
     .map(OsString::from)
     .into();
+    args.extend(["--workspace".into(), workspace.into()]);
+    args.extend(["--add-dir".into(), home_dir.into()]);
     if !platform::paths_equal(Path::new(work_dir), Path::new(home_dir)) {
-        args.extend(["--add-dir".into(), home_dir.into()]);
+        args.extend(["--add-dir".into(), work_dir.into()]);
     }
     if let Some(model) = model {
         args.extend(["--model".into(), model.into()]);
@@ -122,6 +135,55 @@ pub(super) fn feed_stdin(stdin: ChildStdin, text: String) {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn temp_path(kind: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    std::env::temp_dir().join(format!(
+        "storage-saver-{kind}-{}-{}-{nanos}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Folders of its own for one Cursor run, removed when dropped. The user's config would bring in
+/// their permissions, and a workspace in their folders would bring in rules found there.
+pub(super) struct CursorHome {
+    root: PathBuf,
+}
+
+impl CursorHome {
+    pub(super) fn create(config: &str) -> std::io::Result<Self> {
+        let root = temp_path("cursor");
+        // Fails if the folder exists, so nobody else can have prepared it.
+        fs::create_dir(&root)?;
+        let home = Self { root };
+        for dir in [home.config_dir(), home.data_dir(), home.workspace()] {
+            fs::create_dir(dir)?;
+        }
+        fs::write(home.config_dir().join("cli-config.json"), config)?;
+        Ok(home)
+    }
+
+    pub(super) fn config_dir(&self) -> PathBuf {
+        self.root.join("config")
+    }
+
+    pub(super) fn data_dir(&self) -> PathBuf {
+        self.root.join("data")
+    }
+
+    pub(super) fn workspace(&self) -> PathBuf {
+        self.root.join("workspace")
+    }
+}
+
+impl Drop for CursorHome {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
 /// A temp file holding the system prompt, removed when dropped.
 pub(super) struct TempPromptFile {
     path: PathBuf,
@@ -129,15 +191,7 @@ pub(super) struct TempPromptFile {
 
 impl TempPromptFile {
     pub(super) fn create(contents: &str) -> std::io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        let name = format!(
-            "storage-saver-prompt-{}-{}-{nanos}.txt",
-            std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = std::env::temp_dir().join(name);
+        let path = temp_path("prompt").with_extension("txt");
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -169,7 +223,7 @@ mod tests {
     #[test]
     fn argv_mode_keeps_the_prompts_as_arguments() {
         let inv = claude_invocation(
-            PromptMode::Argv,
+            PromptMode::Argv { settings: "{}" },
             "SYS\nprompt",
             "question",
             "/Users/me",
@@ -187,12 +241,15 @@ mod tests {
                 "--verbose",
                 "--include-partial-messages",
                 "--no-session-persistence",
+                "--safe-mode",
                 "--tools",
                 "Read,Glob,Grep",
                 "--allowedTools",
                 "Read,Glob,Grep",
                 "--permission-prompts",
                 "none",
+                "--settings",
+                "{}",
                 "--system-prompt",
                 "SYS\nprompt",
                 "--add-dir",
@@ -211,10 +268,27 @@ mod tests {
 
     #[test]
     fn argv_mode_skips_a_repeated_work_dir_and_unset_options() {
-        let inv = claude_invocation(PromptMode::Argv, "s", "q", "/h", "/h", None, None);
+        let inv = claude_invocation(
+            PromptMode::Argv { settings: "{}" },
+            "s",
+            "q",
+            "/h",
+            "/h",
+            None,
+            None,
+        );
         assert_eq!(
-            &strings(&inv.args)[12..],
-            ["--system-prompt", "s", "--add-dir", "/h", "--", "q"]
+            &strings(&inv.args)[13..],
+            [
+                "--settings",
+                "{}",
+                "--system-prompt",
+                "s",
+                "--add-dir",
+                "/h",
+                "--",
+                "q"
+            ]
         );
     }
 
@@ -224,7 +298,10 @@ mod tests {
         assert!(big.len() > 50_000);
         let file = Path::new("C:\\Users\\me\\AppData\\Local\\Temp\\prompt.txt");
         let inv = claude_invocation(
-            PromptMode::Stdin { system_file: file },
+            PromptMode::Stdin {
+                system_file: file,
+                settings_file: file,
+            },
             &big,
             &big,
             "C:\\Users\\me",
@@ -254,6 +331,16 @@ mod tests {
     }
 
     #[test]
+    fn cursor_home_holds_the_config_and_is_removed_on_drop() {
+        let home = CursorHome::create("{}").unwrap();
+        let config = home.config_dir().join("cli-config.json");
+        assert_eq!(fs::read_to_string(&config).unwrap(), "{}");
+        assert!(home.workspace().is_dir() && home.data_dir().is_dir());
+        drop(home);
+        assert!(!config.exists());
+    }
+
+    #[test]
     fn temp_prompt_files_get_distinct_paths() {
         let a = TempPromptFile::create("a").unwrap();
         let b = TempPromptFile::create("b").unwrap();
@@ -265,6 +352,7 @@ mod tests {
         let inv = cursor_invocation(
             false,
             "SYS\n\n---\n\nquestion",
+            Path::new("/tmp/empty"),
             "/Users/me",
             "/Users/me/work",
             Some("auto"),
@@ -281,9 +369,11 @@ mod tests {
                 "ask",
                 "--trust",
                 "--workspace",
-                "/Users/me/work",
+                "/tmp/empty",
                 "--add-dir",
                 "/Users/me",
+                "--add-dir",
+                "/Users/me/work",
                 "--model",
                 "auto",
                 "--",
@@ -294,7 +384,7 @@ mod tests {
 
     #[test]
     fn cursor_argv_mode_skips_repeated_work_dir_and_unset_model() {
-        let inv = cursor_invocation(false, "combined", "/h", "/h", None);
+        let inv = cursor_invocation(false, "combined", Path::new("/tmp/empty"), "/h", "/h", None);
         assert_eq!(
             strings(&inv.args),
             [
@@ -306,6 +396,8 @@ mod tests {
                 "ask",
                 "--trust",
                 "--workspace",
+                "/tmp/empty",
+                "--add-dir",
                 "/h",
                 "--",
                 "combined",
@@ -320,6 +412,7 @@ mod tests {
         let inv = cursor_invocation(
             true,
             &big,
+            Path::new("C:\\Temp\\empty"),
             "C:\\Users\\me",
             "C:\\Users\\me\\work",
             Some("gpt-5"),
@@ -342,6 +435,7 @@ mod tests {
         let claude = claude_invocation(
             PromptMode::Stdin {
                 system_file: Path::new("C:\\Temp\\prompt.txt"),
+                settings_file: Path::new("C:\\Temp\\settings.txt"),
             },
             "s",
             "q",
@@ -359,8 +453,21 @@ mod tests {
             1
         );
 
-        let cursor = cursor_invocation(true, "combined", "C:\\Users\\Me", "c:\\users\\me", None);
+        let cursor = cursor_invocation(
+            true,
+            "combined",
+            Path::new("C:\\Temp\\empty"),
+            "C:\\Users\\Me",
+            "c:\\users\\me",
+            None,
+        );
         let cursor_args = strings(&cursor.args);
-        assert!(!cursor_args.contains(&"--add-dir"));
+        assert_eq!(
+            cursor_args
+                .iter()
+                .filter(|&&arg| arg == "--add-dir")
+                .count(),
+            1
+        );
     }
 }

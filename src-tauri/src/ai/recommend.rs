@@ -5,6 +5,7 @@ use std::path::{Component, Path};
 
 use serde::Deserialize;
 
+use super::safety::is_known_safe;
 use super::types::AiRecommendation;
 use crate::{platform, scan};
 
@@ -118,7 +119,8 @@ pub(super) fn resolve_recommendations(
             Some((b, d)) => (Some(b), d, true),
             None => (None, false, false),
         };
-        let safety = if raw.safety.eq_ignore_ascii_case("safe") {
+        // The model's word alone is not enough to call something safe.
+        let safety = if raw.safety.eq_ignore_ascii_case("safe") && is_known_safe(path) {
             "safe".into()
         } else {
             "caution".into()

@@ -10,11 +10,12 @@ use tauri::ipc::Channel;
 
 use super::cli::{command_with_env, find_binary};
 use super::invocation::{
-    PromptMode, TempPromptFile, claude_invocation, cursor_invocation, feed_stdin,
+    CursorHome, PromptMode, TempPromptFile, claude_invocation, cursor_invocation, feed_stdin,
 };
 use super::prompt::{build_conversation_prompt, build_system_instructions};
 use super::provider::{CLAUDE_EFFORTS, is_model_id};
 use super::recommend::{extract_recommendations, resolve_recommendations};
+use super::safety::{claude_settings, cursor_config};
 use super::stream::{JsonStream, visible_streaming_prefix};
 use super::types::{AiQueryEvent, ChatTurn};
 use crate::{platform, scan};
@@ -118,7 +119,9 @@ fn run_ai_query(
         .filter(|p| Path::new(p).is_dir())
         .unwrap_or(&home_dir);
 
-    let mut prompt_file: Option<TempPromptFile> = None;
+    let settings = claude_settings();
+    let mut prompt_files: Option<(TempPromptFile, TempPromptFile)> = None;
+    let mut cursor_home: Option<CursorHome> = None;
     let (mut cmd, stdin_text) = match provider {
         "claude" => {
             let binary = find_binary(&["claude"]).ok_or_else(|| {
@@ -130,13 +133,20 @@ fn run_ai_query(
             let mut c = command_with_env(&binary);
             c.current_dir(work_dir);
             let mode = if platform::PROMPT_VIA_STDIN {
-                let file = TempPromptFile::create(&system_context)
-                    .map_err(|err| format!("Failed to write the prompt file: {err}"))?;
+                let create = |contents: &str| {
+                    TempPromptFile::create(contents)
+                        .map_err(|err| format!("Failed to write the prompt file: {err}"))
+                };
+                let (system, settings) =
+                    prompt_files.insert((create(&system_context)?, create(&settings)?));
                 PromptMode::Stdin {
-                    system_file: prompt_file.insert(file).path(),
+                    system_file: system.path(),
+                    settings_file: settings.path(),
                 }
             } else {
-                PromptMode::Argv
+                PromptMode::Argv {
+                    settings: &settings,
+                }
             };
             // Text output arrives only once the whole answer is done, so stream JSON events instead.
             let invocation = claude_invocation(
@@ -159,11 +169,18 @@ fn run_ai_query(
                 message: "Querying Cursor Agent…".into(),
             });
             let combined = format!("{system_context}\n\n---\n\n{conversation_prompt}");
+            let home = CursorHome::create(&cursor_config(&home_dir))
+                .map_err(|err| format!("Failed to prepare Cursor's config: {err}"))?;
+            let home = cursor_home.insert(home);
+            let workspace = home.workspace();
             let mut c = command_with_env(&binary);
-            c.current_dir(work_dir);
+            c.current_dir(&workspace);
+            c.env("CURSOR_CONFIG_DIR", home.config_dir());
+            c.env("CURSOR_DATA_DIR", home.data_dir());
             let invocation = cursor_invocation(
                 platform::PROMPT_VIA_STDIN,
                 &combined,
+                &workspace,
                 &home_dir,
                 work_dir,
                 model,
@@ -242,7 +259,8 @@ fn run_ai_query(
     // Dropping the handle closes the job object before joining stderr, so orphaned grandchildren
     // cannot keep the pipe open and deadlock the join.
     platform::release_child(handle);
-    drop(prompt_file);
+    drop(prompt_files);
+    drop(cursor_home);
     let status = status.map_err(|err| err.to_string())?;
     let stderr_output = stderr_thread.join().unwrap_or_default();
 

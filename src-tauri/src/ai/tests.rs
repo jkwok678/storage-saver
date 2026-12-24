@@ -1,14 +1,15 @@
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::cli::merge_path;
-use super::prompt::build_system_instructions;
-use super::provider::{extract_json_object, is_model_id, parse_cursor_models};
+use super::prompt::{age, build_system_instructions};
+use super::provider::{cursor_status, extract_json_object, is_model_id, parse_cursor_models};
 use super::recommend::{RawRecommendation, extract_recommendations, resolve_recommendations};
+use super::safety::{claude_settings, cursor_config, matches_safe_rule};
 use super::stream::{JsonStream, visible_streaming_prefix};
 use super::types::AiModel;
 use crate::platform::ADVISOR_RULES;
-use crate::scan::{DiskSummary, StorageSnapshot};
+use crate::scan::{DiskSummary, SnapshotItem, StorageSnapshot};
 
 #[test]
 fn parses_cursor_model_list() {
@@ -190,24 +191,24 @@ fn prompt_lists_each_volume_and_names_the_top_level() {
         used,
     };
     let gb = 1024 * 1024 * 1024;
-    let snapshot = StorageSnapshot {
-        volumes: vec![
-            ("Boot Disk".into(), disk(5 * gb, 10 * gb)),
-            ("Data (D:)".into(), disk(gb, 4 * gb)),
-        ],
-        current_path: Some(String::new()),
-        current_items: Vec::new(),
-        top_folders: Vec::new(),
-        dense_folders: Vec::new(),
-        largest_files: Vec::new(),
-        notable_locations: Vec::new(),
-    };
+    let mut snapshot = empty_snapshot();
+    snapshot.volumes = vec![
+        ("Boot Disk".into(), disk(5 * gb, 10 * gb)),
+        ("Data (D:)".into(), disk(gb, 4 * gb)),
+    ];
+    snapshot.current_path = Some(String::new());
+    snapshot.scanned_roots = vec!["/".into()];
+    snapshot.fully_scanned = true;
+    snapshot
+        .largest_files
+        .push(item("/Users/me/a.dmg", 1024 * 1024));
     let text = build_system_instructions(&snapshot);
     let data = text.strip_prefix(ADVISOR_RULES).unwrap();
     let expected = format!(
         "Boot Disk: 50.0% full — 5.0 GB used of 10.0 GB total (5.0 GB available)\n\
          Data (D:): 25.0% full — 1.0 GB used of 4.0 GB total (3.0 GB available)\n\n\
-         Currently Viewed Folder: This {}\n",
+         Currently Viewed Folder: This {}\n\n\
+         Largest Individual Files Found:\n  - /Users/me/a.dmg (1.0 MB, modified 2 days ago)\n\n",
         crate::platform::MACHINE
     );
     assert_eq!(data, expected);
@@ -354,4 +355,165 @@ fn output_with_timeout_force_kills_when_sigterm_is_trapped() {
         "timed out too slowly: {:?}",
         start.elapsed()
     );
+}
+
+fn item(path: &str, bytes: u64) -> SnapshotItem {
+    let two_days_ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 2 * 86_400;
+    SnapshotItem {
+        path: path.into(),
+        name: String::new(),
+        is_dir: false,
+        bytes,
+        own_bytes: bytes,
+        modified: Some(two_days_ago),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_known_caches_and_logs_count_as_safe() {
+    let safe =
+        |rel: &str| matches_safe_rule(&Path::new("/Users/me").join(rel), Path::new("/Users/me"));
+    for rel in [
+        "Library/Caches/com.example.app",
+        "library/caches/Homebrew",
+        "Library/Logs/old.log",
+        "Library/Developer/Xcode/DerivedData",
+        "Library/Developer/Xcode/DerivedData/App-abc",
+        ".npm/_cacache",
+        "Library/Containers/com.example.app/Data/Library/Caches/images",
+    ] {
+        assert!(safe(rel), "{rel}");
+    }
+    for rel in [
+        "",
+        "Library/Caches",
+        "Library/CachesBackup/a",
+        "Library/Containers/com.example.app/Data/Documents",
+        ".cache/huggingface/hub",
+        ".ssh",
+        "Documents/taxes.pdf",
+    ] {
+        assert!(!safe(rel), "{rel}");
+    }
+    assert!(!matches_safe_rule(
+        Path::new("/Users/other/Library/Caches/a"),
+        Path::new("/Users/me")
+    ));
+}
+
+#[test]
+fn downgrades_safe_labels_the_app_does_not_recognise() {
+    let recs = resolve_recommendations(
+        vec![RawRecommendation {
+            path: "~/storage-saver-not-a-cache".into(),
+            safety: "safe".into(),
+            reason: String::new(),
+        }],
+        &|| false,
+    );
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].safety, "caution");
+}
+
+#[test]
+fn claude_may_not_read_credentials() {
+    let settings: serde_json::Value = serde_json::from_str(&claude_settings()).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.iter().any(|rule| rule == "Read(~/.ssh/**)"));
+    assert!(deny.iter().any(|rule| rule == "Read(~/.netrc)"));
+}
+
+fn empty_snapshot() -> StorageSnapshot {
+    StorageSnapshot {
+        volumes: Vec::new(),
+        current_path: None,
+        current_items: Vec::new(),
+        current_unmeasured: 0,
+        scanned_roots: Vec::new(),
+        fully_scanned: false,
+        top_folders: Vec::new(),
+        dense_folders: Vec::new(),
+        largest_files: Vec::new(),
+        notable_locations: Vec::new(),
+    }
+}
+
+#[test]
+fn prompt_says_what_has_not_been_scanned() {
+    let mut snapshot = empty_snapshot();
+    let prompt = build_system_instructions(&snapshot);
+    assert!(prompt.contains("No folder scan has finished"));
+    assert!(prompt.contains("Largest Files scan has not been run"));
+
+    snapshot.scanned_roots = vec!["/Users/me".into()];
+    snapshot
+        .largest_files
+        .push(item("/Users/me/old.dmg", 1024 * 1024));
+    let prompt = build_system_instructions(&snapshot);
+    assert!(prompt.contains("cover only /Users/me."));
+    assert!(!prompt.contains("Largest Files scan has not been run"));
+    assert!(prompt.contains("/Users/me/old.dmg (1.0 MB, modified 2 days ago)"));
+
+    snapshot.fully_scanned = true;
+    assert!(!build_system_instructions(&snapshot).contains("cover only"));
+}
+
+#[test]
+fn ages_read_naturally() {
+    let days = |n: u64| age(n * 86_400);
+    assert_eq!(days(0), "within the last day");
+    assert_eq!(days(1), "1 day ago");
+    assert_eq!(days(59), "59 days ago");
+    assert_eq!(days(90), "3 months ago");
+    assert_eq!(days(800), "2 years ago");
+}
+
+#[cfg(windows)]
+#[test]
+fn only_known_windows_caches_count_as_safe() {
+    let home = Path::new("C:\\Users\\me");
+    let safe = |rel: &str| matches_safe_rule(&home.join(rel), home);
+    assert!(safe("AppData\\Local\\Temp\\x"));
+    assert!(safe("appdata\\local\\npm-cache"));
+    assert!(safe(".cargo\\registry"));
+    assert!(!safe("AppData\\Local\\Temp"));
+    assert!(!safe("Documents\\taxes.pdf"));
+}
+
+#[test]
+fn cursor_may_not_read_credentials_or_call_mcp_tools() {
+    let config: serde_json::Value = serde_json::from_str(&cursor_config("/Users/me")).unwrap();
+    let deny = config["permissions"]["deny"].as_array().unwrap();
+    for rule in ["Read(/Users/me/.ssh/**)", "Read(**/.env)", "Mcp(*:*)"] {
+        assert!(deny.iter().any(|denied| denied == rule), "{rule}");
+    }
+}
+
+#[test]
+fn cursor_status_reads_the_account_and_spots_a_stale_sign_in() {
+    let signed_in = cursor_status(&serde_json::json!({
+        "isAuthenticated": true,
+        "userInfo": { "email": "me@example.com" }
+    }));
+    assert!(signed_in.connected);
+    assert_eq!(signed_in.account.as_deref(), Some("me@example.com"));
+
+    let stale = cursor_status(&serde_json::json!({
+        "isAuthenticated": true,
+        "message": "Logged in (unable to fetch user details)"
+    }));
+    assert!(!stale.connected);
+    assert!(stale.detail.unwrap().contains("may have expired"));
+
+    let signed_out = cursor_status(&serde_json::json!({
+        "isAuthenticated": false,
+        "message": "Not logged in"
+    }));
+    assert!(!signed_out.connected);
+    assert_eq!(signed_out.detail.as_deref(), Some("Not logged in"));
 }

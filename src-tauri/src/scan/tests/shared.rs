@@ -279,7 +279,7 @@ fn ranked_folders_keep_the_largest_in_order() {
         tree.nodes[id as usize].own = own;
     }
     tree.roll_up();
-    let top = ranked_folders(&tree, 2, 10, |node| node.own);
+    let top = ranked_folders(&tree, 2, 10, |id| tree.nodes[id as usize].own);
     let paths: Vec<&str> = top.iter().map(|item| item.path.as_str()).collect();
     let expected = [data.join("f1"), data.join("f3")];
     let expected: Vec<String> = expected
@@ -392,6 +392,31 @@ fn link_set_shards_and_deduplicates_keys() {
         assert!(!set.insert((1, i)));
         assert!(set.insert((2, i)));
     }
+}
+
+#[test]
+fn ranked_totals_leave_out_wrappers_of_one_big_folder() {
+    let data = std::env::temp_dir().join("data");
+    let mut tree = Tree::new(data.clone());
+    let users = tree.add_child(0, "Users".into());
+    let me = tree.add_child(users, "me".into());
+    for (name, own) in [("Movies", 600), ("Library", 400)] {
+        let id = tree.add_child(me, name.into());
+        tree.nodes[id as usize].own = own;
+    }
+    tree.roll_up();
+    let top = ranked_totals(&tree, 10);
+    let paths: Vec<PathBuf> = top.iter().map(|item| PathBuf::from(&item.path)).collect();
+    let me = data.join("Users").join("me");
+    assert_eq!(paths, [me.clone(), me.join("Movies"), me.join("Library")]);
+}
+
+#[test]
+fn credentials_cannot_be_trashed() {
+    let home = platform::home_dir().unwrap();
+    assert!(is_protected_path(&home.join(".ssh")));
+    assert!(is_protected_path(&home.join(".SSH").join("id_ed25519")));
+    assert!(!is_protected_path(&home.join(".ssh-backup")));
 }
 
 #[test]

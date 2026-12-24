@@ -65,6 +65,8 @@ pub struct SnapshotItem {
     pub is_dir: bool,
     pub bytes: u64,
     pub own_bytes: u64,
+    /// Last modification time, in seconds since the Unix epoch.
+    pub modified: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -74,9 +76,15 @@ pub struct StorageSnapshot {
     pub volumes: Vec<(String, DiskSummary)>,
     pub current_path: Option<String>,
     pub current_items: Vec<SnapshotItem>,
+    /// Items of the current folder left out because nothing has measured them yet.
+    pub current_unmeasured: usize,
+    /// Folders the stored totals cover. Empty until a folder scan has finished.
+    pub scanned_roots: Vec<String>,
+    /// Whether those folders are every volume in full.
+    pub fully_scanned: bool,
     pub top_folders: Vec<SnapshotItem>,
     pub dense_folders: Vec<SnapshotItem>,
-    pub largest_files: Vec<LargestFile>,
+    pub largest_files: Vec<SnapshotItem>,
     pub notable_locations: Vec<SnapshotItem>,
 }
 

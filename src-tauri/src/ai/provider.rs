@@ -196,35 +196,7 @@ fn check_cursor_status() -> AiProviderStatus {
     if let Some(json) = extract_json_object(&stdout)
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(json)
     {
-        let authenticated = val
-            .get("isAuthenticated")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let account = val
-            .get("email")
-            .or_else(|| val.get("username"))
-            .or_else(|| val.get("user"))
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned);
-        let detail = val
-            .get("message")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                Some(if authenticated {
-                    "Connected".into()
-                } else {
-                    "Not signed in".into()
-                })
-            });
-        return AiProviderStatus {
-            id: "cursor".into(),
-            name: "Cursor".into(),
-            installed: true,
-            connected: authenticated,
-            account,
-            detail,
-        };
+        return cursor_status(&val);
     }
 
     let connected = output.status.success() && !stdout.to_lowercase().contains("not logged in");
@@ -239,6 +211,44 @@ fn check_cursor_status() -> AiProviderStatus {
         } else {
             "Not signed in".into()
         }),
+    }
+}
+
+/// Reads `cursor-agent status --format json`.
+pub(super) fn cursor_status(val: &serde_json::Value) -> AiProviderStatus {
+    let text = |val: &serde_json::Value| val.as_str().map(ToOwned::to_owned);
+    let signed_in = val["isAuthenticated"].as_bool().unwrap_or(false);
+    let account = text(&val["userInfo"]["email"])
+        .or_else(|| text(&val["email"]))
+        .or_else(|| text(&val["username"]))
+        .or_else(|| text(&val["user"]));
+    let message = text(&val["message"]);
+    // The CLI calls itself signed in while it holds any saved token. When the server no longer
+    // accepts that token it cannot name the account, and questions fail.
+    let unverified = signed_in
+        && account.is_none()
+        && message
+            .as_deref()
+            .is_some_and(|message| message.contains("unable to fetch user details"));
+    let connected = signed_in && !unverified;
+    let detail = if unverified {
+        "Could not verify the sign-in. It may have expired, or you may be offline.".into()
+    } else {
+        message.unwrap_or_else(|| {
+            if connected {
+                "Connected".into()
+            } else {
+                "Not signed in".into()
+            }
+        })
+    };
+    AiProviderStatus {
+        id: "cursor".into(),
+        name: "Cursor".into(),
+        installed: true,
+        connected,
+        account,
+        detail: Some(detail),
     }
 }
 

@@ -16,6 +16,7 @@ import { ChatMessageRow } from "./ChatMessageRow";
 import { ModelPickerRow } from "./ModelPickerRow";
 import { type AiChat, useAiChat } from "./useAiChat";
 import { useModelPicker } from "./useModelPicker";
+import { usePanelWidth } from "./usePanelWidth";
 import { type TrashState, useTrash } from "./useTrash";
 import "./aiAdvisor.css";
 
@@ -47,9 +48,21 @@ export function AiAdvisorPanel({
     effortChoice: picker.effortChoice,
   });
   const trash = useTrash(onItemTrashed);
+  const { width, shownWidth, handleProps } = usePanelWidth();
 
   return (
-    <aside className="ai-panel" aria-label="AI Storage Advisor" hidden={hidden}>
+    <aside className="ai-panel" aria-label="AI Storage Advisor" hidden={hidden} style={{ width }}>
+      {/* biome-ignore lint/a11y/useSemanticElements: an hr cannot be dragged or focused as a splitter. */}
+      <div
+        className="ai-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Advisor"
+        aria-valuenow={shownWidth}
+        tabIndex={0}
+        title="Drag to resize. Double-click to reset."
+        {...handleProps}
+      />
       <header className="ai-panel-header">
         <div className="ai-panel-title">
           <span className="ai-sparkles-icon">

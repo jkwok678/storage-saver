@@ -162,6 +162,18 @@ impl Tree {
         }
     }
 
+    /// The total of each folder's largest direct subfolder, by node id.
+    pub(super) fn largest_child_totals(&self) -> Vec<u64> {
+        let mut largest = vec![0; self.nodes.len()];
+        for node in &self.nodes {
+            if node.parent != NO_NODE {
+                let slot = &mut largest[node.parent as usize];
+                *slot = node.total.max(*slot);
+            }
+        }
+        largest
+    }
+
     pub(super) fn size_of(&self, id: u32) -> Result<u64, MeasureError> {
         let node = &self.nodes[id as usize];
         if node.total > 0 {

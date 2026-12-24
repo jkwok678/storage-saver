@@ -10,10 +10,44 @@ use super::tree::Tree;
 use super::types::{LargestFile, TrashOutcome};
 use super::walk::measure_tree;
 use super::{STORED_LARGEST, stored_for};
-use crate::platform::{self, allocated_bytes};
+use crate::platform::{self, allocated_bytes, lowercase};
+
+/// Keys and sign-ins under the home folder on any system. Neither these nor anything inside them
+/// may be trashed, and the advisor may not read them.
+const CREDENTIAL_PATHS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".config/gcloud",
+    ".config/gh",
+    ".docker/config.json",
+    ".password-store",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+];
+
+pub fn credential_paths() -> impl Iterator<Item = &'static str> {
+    CREDENTIAL_PATHS
+        .iter()
+        .chain(platform::CREDENTIAL_PATHS)
+        .copied()
+}
+
+fn holds_credentials(path: &Path) -> bool {
+    // macOS and Windows both ignore case by default.
+    let path = lowercase(path);
+    platform::home_dir().is_some_and(|home| {
+        let home = lowercase(&home);
+        credential_paths().any(|rel| path.starts_with(home.join(rel.to_lowercase())))
+    })
+}
 
 pub fn is_protected_path(path: &Path) -> bool {
-    platform::is_protected_path(path)
+    platform::is_protected_path(path) || holds_credentials(path)
 }
 
 pub(super) async fn move_to_trash(path: String) -> Result<TrashOutcome, String> {

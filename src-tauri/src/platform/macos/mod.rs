@@ -227,6 +227,7 @@ pub(crate) fn notable_locations() -> Vec<Notable> {
                 | ".cargo/registry"
                 | ".cache"
         ),
+        bytes: None,
     })
     .collect()
 }

@@ -12,7 +12,7 @@ use super::tree::{Node, Tree};
 use super::types::{ChildEntry, DiskSummary, SnapshotItem, StorageSnapshot};
 use super::walk::measure_tree;
 use super::{STORED, STORED_LARGEST, stored_for};
-use crate::platform::{self, allocated_bytes, list_children};
+use crate::platform::{self, Notable, allocated_bytes, list_children};
 
 /// Gather a structured snapshot of known disk usage, current directory items, stored tree folders,
 /// largest files, and common user cache/cleanup locations.
@@ -65,34 +65,10 @@ pub fn storage_snapshot(current_path: Option<&str>) -> StorageSnapshot {
     let mut largest_files = lock(&STORED_LARGEST).clone();
     largest_files.truncate(40);
 
-    let mut notable_locations = Vec::new();
-    for notable in platform::notable_locations() {
-        if !notable.path.exists() {
-            continue;
-        }
-        let known_bytes = lock(stored_for(&notable.path)).as_ref().and_then(|tree| {
-            tree.find(&notable.path)
-                .and_then(|id| tree.size_of(id).ok())
-        });
-        let bytes = known_bytes.or_else(|| {
-            notable
-                .measure
-                .then(|| measure_tree(&notable.path, None, &Arc::default()).ok())
-                .flatten()
-                .and_then(|t| t.size_of(0).ok())
-        });
-        if let Some(bytes) = bytes
-            && bytes > 0
-        {
-            notable_locations.push(SnapshotItem {
-                path: notable.path.to_string_lossy().into_owned(),
-                name: notable.label,
-                is_dir: true,
-                bytes,
-                own_bytes: 0,
-            });
-        }
-    }
+    let mut notable_locations: Vec<SnapshotItem> = platform::notable_locations()
+        .into_iter()
+        .filter_map(notable_item)
+        .collect();
     notable_locations.sort_by_key(|item| Reverse(item.bytes));
 
     StorageSnapshot {
@@ -104,6 +80,35 @@ pub fn storage_snapshot(current_path: Option<&str>) -> StorageSnapshot {
         largest_files,
         notable_locations,
     }
+}
+
+/// A cleanup location with its size, or `None` when it is missing, empty or not measured.
+pub(super) fn notable_item(notable: Notable) -> Option<SnapshotItem> {
+    if !notable.path.exists() {
+        return None;
+    }
+    let bytes = notable
+        .bytes
+        .or_else(|| {
+            let stored = lock(stored_for(&notable.path));
+            let tree = stored.as_ref()?;
+            tree.size_of(tree.find(&notable.path)?).ok()
+        })
+        .or_else(|| {
+            if !notable.measure {
+                return None;
+            }
+            let tree = measure_tree(&notable.path, None, &Arc::default()).ok()?;
+            tree.size_of(0).ok()
+        })
+        .filter(|&bytes| bytes > 0)?;
+    Some(SnapshotItem {
+        path: notable.path.to_string_lossy().into_owned(),
+        name: notable.label,
+        is_dir: true,
+        bytes,
+        own_bytes: 0,
+    })
 }
 
 /// What the viewed folder holds, with the sizes already known. The top level is the volumes.

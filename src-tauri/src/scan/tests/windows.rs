@@ -3,8 +3,8 @@ use std::process::Command;
 
 use super::*;
 use crate::platform::{
-    BulkEntry, is_volume_root, list_children, normalize_input, read_dir_bulk, trash_dir_for,
-    volume_slot, volume_summary, volumes,
+    BulkEntry, is_volume_root, list_children, normalize_input, notable_locations, read_dir_bulk,
+    trash_dir_for, volume_slot, volume_summary, volumes,
 };
 
 fn system_drive() -> String {
@@ -445,4 +445,16 @@ fn advisor_rules_do_not_recommend_protected_paths_as_safe() {
     assert!(!platform::ADVISOR_RULES.contains("crash dumps, the Recycle Bin"));
     assert!(platform::ADVISOR_RULES.contains("C:\\Recovery"));
     assert!(platform::ADVISOR_RULES.contains("C:\\Boot"));
+}
+
+#[test]
+fn system_drive_recycle_bin_reports_its_size() {
+    let bin = trash_dir_for(Path::new(&system_drive())).unwrap();
+    let notable = notable_locations()
+        .into_iter()
+        .find(|notable| notable.path == bin)
+        .expect("the Recycle Bin is a cleanup location");
+    assert!(notable.bytes.is_some());
+    assert!(notable.label.starts_with("Recycle Bin of "));
+    assert!(is_protected_path(&bin), "it is never offered for deletion");
 }

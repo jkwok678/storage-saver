@@ -7,12 +7,12 @@ use storage_saver_core::scan::{ChildEntry, DiskSummary, ScanEvent};
 use super::entries::{Sort, SortKey};
 use super::scan::BATCH;
 use super::view::BrowseView;
-use crate::test_support::{FakeBackend, open_view};
+use crate::test_support::{FakeBackend, native, open_view};
 
 fn entry(path: &str, is_dir: bool, bytes: u64) -> ChildEntry {
     ChildEntry {
         name: path.rsplit('/').next().unwrap_or(path).into(),
-        path: path.into(),
+        path: native(path),
         is_dir,
         bytes: Some(bytes),
         modified: None,
@@ -74,7 +74,7 @@ fn open<'a>(
     path: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<BrowseView>, &'a mut VisualTestContext) {
-    let (view, cx) = open_view(backend.clone(), path, cx, BrowseView::new);
+    let (view, cx) = open_view(backend.clone(), &native(path), cx, BrowseView::new);
     settle(cx);
     (view, cx)
 }
@@ -156,7 +156,7 @@ fn headings_sort_from_the_mouse_and_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(sort, descending);
     assert!(shows("Sort by Name", cx));
     // Enter on a heading does not open the selected row, which is still the same one.
-    assert_eq!(path(&view, cx), "/Users");
+    assert_eq!(path(&view, cx), native("/Users"));
     assert_eq!(summary(&view, cx), "3 items, notes.txt selected");
 }
 
@@ -170,12 +170,12 @@ fn double_click_opens_only_readable_folders(cx: &mut TestAppContext) {
     assert_eq!(summary(&view, cx), "3 items, Projects selected");
     double_click(0, cx);
     double_click(2, cx);
-    assert_eq!(path(&view, cx), "/Users");
+    assert_eq!(path(&view, cx), native("/Users"));
     assert!(backend.take_scans().is_empty());
 
     double_click(1, cx);
-    assert_eq!(path(&view, cx), "/Users/Projects");
-    assert_eq!(backend.take_scans(), [("/Users/Projects".into(), false)]);
+    assert_eq!(path(&view, cx), native("/Users/Projects"));
+    assert_eq!(backend.take_scans(), [(native("/Users/Projects"), false)]);
     assert_eq!(names(&view, cx), ["a.rs"]);
     assert_eq!(summary(&view, cx), "1 item");
 }
@@ -186,16 +186,16 @@ fn rows_and_breadcrumbs_work_from_the_keyboard(cx: &mut TestAppContext) {
     // Locked is first and does not open.
     click(0, cx);
     press("enter", cx);
-    assert_eq!(path(&view, cx), "/Users");
+    assert_eq!(path(&view, cx), native("/Users"));
     press("down enter", cx);
-    assert_eq!(path(&view, cx), "/Users/Projects");
+    assert_eq!(path(&view, cx), native("/Users/Projects"));
 
     // The table keeps the focus.
     press("down", cx);
     assert_eq!(summary(&view, cx), "1 item, a.rs selected");
     // Back past Refresh to the crumbs: This Mac, Boot Disk, Users.
     press("shift-tab shift-tab enter", cx);
-    assert_eq!(path(&view, cx), "/Users");
+    assert_eq!(path(&view, cx), native("/Users"));
     press("end", cx);
     assert_eq!(summary(&view, cx), "3 items, notes.txt selected");
 }
@@ -208,7 +208,7 @@ fn refresh_walks_again_and_reads_the_capacity(cx: &mut TestAppContext) {
     click(1, cx);
     cx.update(|window, cx| window.click("refresh", cx));
     settle(cx);
-    assert_eq!(backend.take_scans(), [("/Users".into(), true)]);
+    assert_eq!(backend.take_scans(), [(native("/Users"), true)]);
     assert_eq!(summary(&view, cx), "3 items");
 }
 
@@ -231,7 +231,7 @@ fn sizes_arrive_in_batches_while_the_old_rows_stay(cx: &mut TestAppContext) {
         assert_eq!(view.status(cx), "Measuring 0 of 2");
         view.apply(
             vec![ScanEvent::Sized {
-                path: "/Users/a".into(),
+                path: native("/Users/a"),
                 bytes: 9,
                 error: None,
             }],
@@ -255,7 +255,7 @@ fn problems_are_shown_in_place_of_the_rows(cx: &mut TestAppContext) {
     assert_eq!(message(cx), ("This folder is empty.".into(), false));
 
     let state = view.read_with(cx, |view, _| view.state.clone());
-    state.update(cx, |state, cx| state.set_path("/missing".into(), cx));
+    state.update(cx, |state, cx| state.set_path(native("/missing"), cx));
     settle(cx);
     assert_eq!(message(cx), ("No such folder".into(), true));
     assert_eq!(status(&view, cx), "No such folder");
@@ -269,17 +269,17 @@ fn trashing_an_item_lists_again_and_keeps_the_selection(cx: &mut TestAppContext)
     backend.take_scans();
     let state = view.read_with(cx, |view, _| view.state.clone());
     let mut trash = |item: &str| {
-        state.update(cx, |state, cx| state.item_trashed(item, cx));
+        state.update(cx, |state, cx| state.item_trashed(&native(item), cx));
         settle(cx);
         (backend.take_scans(), summary(&view, cx))
     };
 
     let (scans, shown) = trash("/Users/old.log");
-    assert_eq!(scans, [("/Users".into(), false)]);
+    assert_eq!(scans, [(native("/Users"), false)]);
     assert_eq!(shown, "3 items, Projects selected");
     assert!(trash("/elsewhere").0.is_empty());
     // The open folder itself: go to the one above.
-    assert_eq!(trash("/Users").0, [("/".into(), false)]);
+    assert_eq!(trash("/Users").0, [(native("/"), false)]);
     assert_eq!(names(&view, cx), ["Users"]);
 }
 
@@ -301,9 +301,9 @@ fn only_rows_in_view_are_drawn(cx: &mut TestAppContext) {
 
     // Another folder starts from its top.
     let state = view.read_with(cx, |view, _| view.state.clone());
-    state.update(cx, |state, cx| state.set_path("/Users".into(), cx));
+    state.update(cx, |state, cx| state.set_path(native("/Users"), cx));
     settle(cx);
-    state.update(cx, |state, cx| state.set_path("/many".into(), cx));
+    state.update(cx, |state, cx| state.set_path(native("/many"), cx));
     settle(cx);
     assert!(drawn(0, cx));
 }

@@ -13,6 +13,7 @@ use super::chat::{Author, Outcome};
 use super::panel::AiAdvisorPanel;
 use super::providers::{AiProviders, ProviderId};
 use super::trash::CardId;
+use crate::paths::Os;
 use crate::state::{AppEvent, AppState};
 use crate::test_support::{FakeBackend, open_view};
 
@@ -450,7 +451,7 @@ mod trash_flow {
         assert_eq!(test.moved(CACHE), (true, false));
         // The folder being viewed went with it.
         test.state.read_with(test.cx, |state, _| {
-            assert_eq!(state.path(), if cfg!(windows) { "" } else { "/" });
+            assert_eq!(state.path(), Os::current().parent_path("/no-such-folder"));
         });
     }
 

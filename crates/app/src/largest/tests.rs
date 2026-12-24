@@ -227,7 +227,7 @@ fn another_volume_is_scanned_when_the_path_moves_there(cx: &mut TestAppContext) 
     };
     assert_eq!(go("/Users"), 1);
     // Windows scans the whole PC whatever is in view.
-    let expected = if cfg!(windows) { 1 } else { 2 };
+    let expected = if Os::current() == Os::Windows { 1 } else { 2 };
     assert_eq!(go("/Volumes/T7/a"), expected);
 }
 

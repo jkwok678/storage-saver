@@ -11,7 +11,16 @@ use storage_saver_core::ai::{AiModel, AiProviderStatus, AiQuery, AiQueryEvent};
 use storage_saver_core::scan::{ChildEntry, DiskSummary, LargestEvent, ScanEvent, TrashOutcome};
 
 use crate::backend::Backend;
+use crate::paths::Os;
 use crate::state::AppState;
+
+/// `path` as this system writes it, so that it splits into the same folders everywhere.
+pub fn native(path: &str) -> String {
+    match Os::current() {
+        Os::Windows if !path.is_empty() => format!("C:{}", path.replace('/', "\\")),
+        _ => path.into(),
+    }
+}
 
 /// Whatever is left at its default fails, or is empty.
 #[derive(Default)]
@@ -38,11 +47,12 @@ pub struct FakeBackend {
 }
 
 impl FakeBackend {
+    /// Paths of the folders are made `native`.
     pub fn with_listings(listings: Vec<(&str, Vec<ChildEntry>)>) -> Self {
         Self {
             listings: listings
                 .into_iter()
-                .map(|(path, entries)| (path.to_string(), entries))
+                .map(|(path, entries)| (native(path), entries))
                 .collect(),
             ..Self::default()
         }

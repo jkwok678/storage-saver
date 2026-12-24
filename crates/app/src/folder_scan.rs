@@ -81,13 +81,13 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
-    use crate::test_support::FakeBackend;
+    use crate::test_support::{FakeBackend, native};
 
     fn setup(cx: &TestAppContext) -> (Arc<FakeBackend>, impl Fn(&str) -> FolderScan + use<>) {
         let backend = Arc::new(FakeBackend::with_listings(vec![("/a", vec![])]));
         let cx = cx.to_async();
         (backend.clone(), move |path| {
-            FolderScan::start(backend.clone(), path.into(), false, &cx)
+            FolderScan::start(backend.clone(), native(path), false, &cx)
         })
     }
 
@@ -108,7 +108,7 @@ mod tests {
         let (backend, start) = setup(cx);
         let _scans = [start("/old"), start("/a")];
         cx.run_until_parked();
-        assert_eq!(backend.take_scans(), [("/a".to_string(), false)]);
+        assert_eq!(backend.take_scans(), [(native("/a"), false)]);
     }
 
     #[gpui_kit::test]

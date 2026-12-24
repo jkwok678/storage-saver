@@ -1,17 +1,13 @@
 //! Sizes, listings, and scan events sent to the UI.
 
-use serde::Serialize;
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug)]
 pub struct DiskSummary {
     pub total: u64,
     pub available: u64,
     pub used: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct ChildEntry {
     pub name: String,
     pub path: String,
@@ -23,8 +19,7 @@ pub struct ChildEntry {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+#[derive(Clone, Debug)]
 pub enum ScanEvent {
     Started {
         entries: Vec<ChildEntry>,
@@ -37,16 +32,14 @@ pub enum ScanEvent {
     Done,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct LargestFile {
     pub name: String,
     pub path: String,
     pub bytes: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+#[derive(Clone, Debug)]
 pub enum LargestEvent {
     Batch {
         files: Vec<LargestFile>,
@@ -57,8 +50,7 @@ pub enum LargestEvent {
     },
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct SnapshotItem {
     pub path: String,
     pub name: String,
@@ -69,8 +61,7 @@ pub struct SnapshotItem {
     pub modified: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct StorageSnapshot {
     /// Each readable volume by name.
     pub volumes: Vec<(String, DiskSummary)>,
@@ -88,8 +79,7 @@ pub struct StorageSnapshot {
     pub notable_locations: Vec<SnapshotItem>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct TrashOutcome {
     pub original_path: String,
     pub trash_path: String,

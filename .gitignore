@@ -1,33 +1,17 @@
-# Logs
-logs
+# Rust
+/target
 *.log
 !crates/app/testdata/**/*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-node_modules
-dist
-dist-ssr
-*.local
-
-# Rust / Tauri
-/target
-src-tauri/gen
 
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
 .idea
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
 *.sw?
-.fallow/
 
-# Test coverage
-coverage
+# Left behind in checkouts that built the earlier web app
+/node_modules
+/dist
+/coverage
+/.fallow

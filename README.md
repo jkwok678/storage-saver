@@ -22,8 +22,7 @@ workload and the Rust MSVC toolchain. The installer bootstraps WebView2 if it is
 ## Native UI preview
 
 `crates/app` is a native UI built with [GPUI Kit](https://gpui-kit.com), meant to replace the Tauri
-app once it covers every view. So far it has the Disk Map. The scanning and AI code both apps use is
-in `crates/core`.
+app. It has every view the Tauri app has. The scanning and AI code both apps use is in `crates/core`.
 
 ```sh
 cargo run -p storage-saver-gpui              # opens the boot disk (macOS) or This PC (Windows)

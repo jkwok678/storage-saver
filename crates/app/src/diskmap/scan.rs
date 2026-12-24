@@ -4,46 +4,14 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, Task};
-use storage_saver_core::scan::{self, ChildEntry, ScanEvent};
+use storage_saver_core::scan::{ChildEntry, ScanEvent};
 
 use super::geometry::MAX_RINGS;
 use super::layout::{Listings, total_bytes};
+use crate::backend::Backend;
 
 /// Folders narrower than two degrees do not get a ring of their own.
 const MIN_EXPAND_TURN: f64 = 2.0 / 360.0;
-
-/// What the Disk Map reads from the disk. Both calls block.
-pub trait Backend: Send + Sync {
-    /// `on_event` returns false once nobody is listening.
-    fn scan(
-        &self,
-        path: &str,
-        refresh: bool,
-        on_event: &mut dyn FnMut(ScanEvent) -> bool,
-    ) -> Result<(), String>;
-
-    /// Free bytes on the volume at `volume`.
-    fn available(&self, volume: &str) -> Option<u64>;
-}
-
-pub struct CoreBackend;
-
-impl Backend for CoreBackend {
-    fn scan(
-        &self,
-        path: &str,
-        refresh: bool,
-        on_event: &mut dyn FnMut(ScanEvent) -> bool,
-    ) -> Result<(), String> {
-        scan::scan_directory(path, refresh, on_event)
-    }
-
-    fn available(&self, volume: &str) -> Option<u64> {
-        scan::disk_summary(Some(volume))
-            .ok()
-            .map(|disk| disk.available)
-    }
-}
 
 struct Job {
     path: String,
@@ -105,7 +73,9 @@ impl SunburstScan {
                 let walk = cx.background_spawn({
                     let (backend, path) = (backend.clone(), job.path.clone());
                     async move {
-                        backend.scan(&path, job.refresh, &mut |event| tx.try_send(event).is_ok())
+                        backend.scan_directory(&path, job.refresh, &mut |event| {
+                            tx.try_send(event).is_ok()
+                        })
                     }
                 });
 

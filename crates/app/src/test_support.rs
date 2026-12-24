@@ -1,0 +1,156 @@
+//! A backend with fixed answers, and a window to test a view in.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use gpui_kit::{
+    AppContext as _, Context, Entity, Render, TestAppContext, VisualTestContext, Window,
+};
+use storage_saver_core::ai::{AiModel, AiProviderStatus, AiQuery, AiQueryEvent};
+use storage_saver_core::scan::{ChildEntry, DiskSummary, LargestEvent, ScanEvent, TrashOutcome};
+
+use crate::backend::Backend;
+use crate::state::AppState;
+
+/// Whatever is left at its default fails, or is empty.
+#[derive(Default)]
+pub struct FakeBackend {
+    pub summary: Option<DiskSummary>,
+    /// By folder. Folder sizes arrive after the listing, as they do from a real walk.
+    pub listings: HashMap<String, Vec<ChildEntry>>,
+    pub largest: Vec<LargestEvent>,
+    pub trash: Option<TrashOutcome>,
+    pub providers: Vec<AiProviderStatus>,
+    pub models: Vec<AiModel>,
+    pub answer: Vec<AiQueryEvent>,
+    /// Folders scanned, and whether each was a refresh.
+    pub scans: Mutex<Vec<(String, bool)>>,
+    pub largest_scans: Mutex<Vec<String>>,
+    pub trashed: Mutex<Vec<String>>,
+    pub queries: Mutex<Vec<AiQuery>>,
+}
+
+impl FakeBackend {
+    pub fn with_listings(listings: Vec<(&str, Vec<ChildEntry>)>) -> Self {
+        Self {
+            listings: listings
+                .into_iter()
+                .map(|(path, entries)| (path.to_string(), entries))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub fn take_scans(&self) -> Vec<(String, bool)> {
+        std::mem::take(&mut *self.scans.lock().unwrap())
+    }
+
+    fn provider(&self, id: &str, connected: bool) -> Result<AiProviderStatus, String> {
+        let mut provider = self.providers.iter().find(|provider| provider.id == id);
+        let provider = provider.take().ok_or("No such provider")?;
+        Ok(AiProviderStatus {
+            connected,
+            ..provider.clone()
+        })
+    }
+}
+
+impl Backend for FakeBackend {
+    fn disk_summary(&self, _: &str) -> Result<DiskSummary, String> {
+        self.summary.ok_or_else(|| "No such disk".into())
+    }
+
+    fn scan_directory(
+        &self,
+        path: &str,
+        refresh: bool,
+        on_event: &mut dyn FnMut(ScanEvent) -> bool,
+    ) -> Result<(), String> {
+        self.scans.lock().unwrap().push((path.into(), refresh));
+        let entries = self.listings.get(path).ok_or("No such folder")?;
+        let started = entries
+            .iter()
+            .cloned()
+            .map(|mut entry| {
+                entry.bytes = entry.bytes.filter(|_| !entry.is_dir);
+                entry
+            })
+            .collect();
+        on_event(ScanEvent::Started { entries: started });
+        for entry in entries.iter().filter(|entry| entry.is_dir) {
+            on_event(ScanEvent::Sized {
+                path: entry.path.clone(),
+                bytes: entry.bytes.unwrap_or(0),
+                error: entry.error.clone(),
+            });
+        }
+        on_event(ScanEvent::Done);
+        Ok(())
+    }
+
+    fn scan_largest_files(
+        &self,
+        root: &str,
+        _: usize,
+        on_event: &(dyn Fn(LargestEvent) -> bool + Sync),
+    ) -> Result<(), String> {
+        self.largest_scans.lock().unwrap().push(root.into());
+        for event in &self.largest {
+            on_event(event.clone());
+        }
+        Ok(())
+    }
+
+    fn stop_largest_scan(&self) {}
+
+    fn move_to_trash(&self, path: &str) -> Result<TrashOutcome, String> {
+        self.trashed.lock().unwrap().push(path.into());
+        self.trash.clone().ok_or_else(|| "Could not move it".into())
+    }
+
+    fn ai_providers_status(&self) -> Vec<AiProviderStatus> {
+        self.providers.clone()
+    }
+
+    fn connect_ai_provider(&self, provider: &str) -> Result<AiProviderStatus, String> {
+        self.provider(provider, true)
+    }
+
+    fn disconnect_ai_provider(&self, provider: &str) -> Result<AiProviderStatus, String> {
+        self.provider(provider, false)
+    }
+
+    fn ai_models(&self, _: &str) -> Result<Vec<AiModel>, String> {
+        Ok(self.models.clone())
+    }
+
+    fn query_ai(&self, query: &AiQuery, on_event: &dyn Fn(AiQueryEvent)) -> Result<(), String> {
+        self.queries.lock().unwrap().push(query.clone());
+        for event in &self.answer {
+            on_event(event.clone());
+        }
+        Ok(())
+    }
+
+    fn stop_ai_query(&self) {}
+}
+
+/// Opens `build`'s view at `path`, set up as the app sets it up, once its first scan is done.
+pub fn open_view<'a, V: Render>(
+    backend: impl Into<Arc<FakeBackend>>,
+    path: &str,
+    cx: &'a mut TestAppContext,
+    build: impl FnOnce(Entity<AppState>, &mut Window, &mut Context<V>) -> V,
+) -> (Entity<V>, &'a mut VisualTestContext) {
+    cx.update(crate::init);
+    let (backend, path) = (backend.into(), path.to_string());
+    let state = cx.new(|cx| AppState::new(backend, path, cx));
+    let mut view = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let opened = cx.new(|cx| build(state, window, cx));
+        view = Some(opened.clone());
+        gpui_kit::base::Root::new(opened, window, cx)
+    });
+    cx.run_until_parked();
+    (view.unwrap(), cx)
+}

@@ -20,6 +20,10 @@ pub fn init(cx: &mut App) {
         theme.muted_foreground = color(0xaeaeb2);
         theme.border = color(0x3a3a3c);
         theme.group_box = color(0x232326);
+        theme.muted = color(0x2c2c2e);
+        // A tab or toggle that is on.
+        theme.secondary_active = color(0x48484a);
+        theme.button_active = theme.secondary_active;
         theme.danger = color(0xc45c26);
         theme.link = color(0x0a84ff);
         theme.link_hover = theme.link;

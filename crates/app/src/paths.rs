@@ -67,6 +67,99 @@ impl Os {
         !path.is_empty() && path.eq_ignore_ascii_case(&self.volume_of(path))
     }
 
+    /// The folder above `path`. Volumes are listed at the top level, which has none.
+    pub fn parent_path(self, path: &str) -> String {
+        let path = self.normalized(path);
+        if path.is_empty() || self.is_volume_root(&path) {
+            return String::new();
+        }
+        match self {
+            Self::Mac => match path.rfind('/') {
+                None | Some(0) => "/".into(),
+                Some(slash) => path[..slash].into(),
+            },
+            Self::Windows => match path.rfind('\\') {
+                None => String::new(),
+                // A drive keeps its separator: `C:` alone means something else.
+                Some(slash) if path[..slash].ends_with(':') => path[..=slash].into(),
+                Some(slash) => path[..slash].into(),
+            },
+        }
+    }
+
+    /// Whether `path` is `ancestor` or sits somewhere inside it.
+    pub fn is_within(self, path: &str, ancestor: &str) -> bool {
+        if ancestor.is_empty() {
+            return true;
+        }
+        // External drives are mounted below `/` but are not part of the boot disk.
+        if self == Self::Mac && ancestor == "/" {
+            return self.volume_of(path) == "/";
+        }
+        let (path, ancestor) = (self.path_key(path), self.path_key(ancestor));
+        let separator = match self {
+            Self::Mac => '/',
+            Self::Windows => '\\',
+        };
+        path.strip_prefix(&ancestor).is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with(separator) || ancestor.ends_with(separator)
+        })
+    }
+
+    /// The closest folder above `path` that is left once `trashed` is gone.
+    pub fn surviving_parent(self, path: &str, trashed: &str) -> String {
+        let mut path = path.to_string();
+        while !path.is_empty() && self.is_within(&path, trashed) {
+            path = self.parent_path(&path);
+        }
+        path
+    }
+
+    /// Equal for two spellings of the same path.
+    pub fn path_key(self, path: &str) -> String {
+        match self {
+            Self::Mac => path.into(),
+            Self::Windows => self.normalized(path).to_lowercase(),
+        }
+    }
+
+    fn normalized(self, path: &str) -> String {
+        match self {
+            Self::Mac => path.into(),
+            Self::Windows => {
+                let path = path.replace('/', "\\");
+                let trimmed = path.trim_end_matches('\\');
+                if trimmed.len() == 2 && trimmed.ends_with(':') && path.len() > 2 {
+                    format!("{trimmed}\\")
+                } else {
+                    trimmed.into()
+                }
+            }
+        }
+    }
+
+    /// Accessible name of the capacity bar for `volume`.
+    pub fn disk_label(self, volume: &str) -> String {
+        match (self, volume) {
+            (Self::Mac, "") => "This Mac disk usage".into(),
+            (Self::Mac, "/") => "Boot disk usage".into(),
+            (Self::Windows, "") => "This PC disk usage".into(),
+            _ => format!(
+                "Disk usage of {}",
+                volume
+                    .trim_start_matches("/Volumes/")
+                    .trim_end_matches('\\')
+            ),
+        }
+    }
+
+    pub fn settings_shortcut(self) -> &'static str {
+        match self {
+            Self::Mac => "⌘,",
+            Self::Windows => "Ctrl+,",
+        }
+    }
+
     /// The top level, then the volume, then each folder down to `path`.
     pub fn breadcrumbs(self, path: &str) -> Vec<Crumb> {
         match self {
@@ -173,5 +266,72 @@ mod tests {
         ] {
             assert_eq!(os.is_volume_root(path), expected, "{os:?} {path:?}");
         }
+    }
+
+    #[test]
+    fn parents_stop_at_the_volume() {
+        for (os, path, parent) in [
+            (Os::Mac, "/Users/me", "/Users"),
+            (Os::Mac, "/Users", "/"),
+            (Os::Mac, "/", ""),
+            (Os::Mac, "/Volumes/T7", ""),
+            (Os::Mac, "/Volumes/T7/a", "/Volumes/T7"),
+            (Os::Mac, "", ""),
+            (Os::Windows, "C:\\Users\\me", "C:\\Users"),
+            (Os::Windows, "C:\\Users\\", "C:\\"),
+            (Os::Windows, "C:\\", ""),
+            (Os::Windows, "", ""),
+        ] {
+            assert_eq!(os.parent_path(path), parent, "{os:?} {path:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_within_itself_and_what_holds_it() {
+        for (os, path, ancestor, expected) in [
+            (Os::Mac, "/a/b", "/a", true),
+            (Os::Mac, "/a", "/a", true),
+            (Os::Mac, "/ab", "/a", false),
+            (Os::Mac, "/a", "/", true),
+            (Os::Mac, "/A/b", "/a", false),
+            (Os::Mac, "/Volumes/T7/a", "/", false),
+            (Os::Mac, "/Volumes/T70/a", "/Volumes/T7", false),
+            (Os::Mac, "/Volumes/T7", "", true),
+            (Os::Mac, "", "/", false),
+            (Os::Windows, "c:/users/ME", "C:\\Users", true),
+            (Os::Windows, "C:\\Users", "c:\\", true),
+            (Os::Windows, "C:\\Users2", "C:\\Users", false),
+            (Os::Windows, "D:\\a", "C:\\", false),
+        ] {
+            assert_eq!(
+                os.is_within(path, ancestor),
+                expected,
+                "{path:?} in {ancestor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaving_a_trashed_folder_keeps_the_spelling_of_the_path() {
+        assert_eq!(
+            Os::Mac.surviving_parent("/Users/me/sub", "/Users/me"),
+            "/Users"
+        );
+        assert_eq!(Os::Mac.surviving_parent("/", "/"), "");
+        assert_eq!(Os::Mac.surviving_parent("", ""), "");
+        assert_eq!(
+            Os::Windows.surviving_parent("C:\\Users\\Me\\Sub", "c:\\users\\me"),
+            "C:\\Users"
+        );
+    }
+
+    #[test]
+    fn disks_are_named() {
+        assert_eq!(Os::Mac.disk_label("/"), "Boot disk usage");
+        assert_eq!(
+            Os::Mac.disk_label("/Volumes/My Drive"),
+            "Disk usage of My Drive"
+        );
+        assert_eq!(Os::Windows.disk_label("C:\\"), "Disk usage of C:");
     }
 }

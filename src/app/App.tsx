@@ -20,7 +20,7 @@ const VIEWS: Array<{ key: View; label: string }> = [
 ];
 
 function App() {
-  const [browsePath, setBrowsePath] = useState(() => platform().rootPath);
+  const [browsePath, setBrowsePath] = useState(() => platform().startPath);
   const volume = platform().volumeOf(browsePath);
   const { summary, error, refresh: refreshSummary } = useDiskSummary(volume);
   const [view, setView] = useState<View>("browse");
@@ -100,7 +100,8 @@ type CurrentViewProps = {
 
 function CurrentView({ view, ai, browsePath, onBrowsePath, available, trashed }: CurrentViewProps) {
   if (view === "settings") return <SettingsView ai={ai} />;
-  if (view === "largest") return <LargestFilesView trashed={trashed} />;
+  if (view === "largest")
+    return <LargestFilesView root={platform().largestRoot(browsePath)} trashed={trashed} />;
   if (view === "diskmap")
     return (
       <DiskMapView

@@ -6,13 +6,14 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 use super::*;
 use crate::platform::{
-    ADVISOR_RULES, BulkEntry, is_excluded, list_children, read_dir_bulk, volume_summary,
+    ADVISOR_RULES, BulkEntry, is_excluded, list_children, read_dir_bulk, trash_dir_for,
+    volume_summary, volumes,
 };
 use crate::scan::listing::is_real_dir;
 
 #[test]
 fn disk_summary_matches_boot_volume_capacity() {
-    let summary = volume_summary(None).unwrap();
+    let summary = volume_summary(Some(Path::new("/"))).unwrap();
     let output = std::process::Command::new("df")
         .args(["-k", "/"])
         .output()
@@ -38,7 +39,8 @@ fn exclusion_skips_duplicate_and_other_mounts_only() {
     assert!(is_excluded(Path::new("/System/Volumes")));
     assert!(is_excluded(Path::new("/System/Volumes/Data/Users")));
     assert!(is_excluded(Path::new("/Volumes")));
-    assert!(is_excluded(Path::new("/Volumes/Backup")));
+    assert!(!is_excluded(Path::new("/Volumes/Backup")));
+    assert!(!is_excluded(Path::new("/Volumes/Backup/Movies")));
     assert!(is_excluded(Path::new("/dev")));
     assert!(is_excluded(Path::new("/.vol")));
     assert!(!is_excluded(Path::new("/")));
@@ -302,4 +304,81 @@ fn trash_refuses_paths_that_climb_out() {
 #[test]
 fn advisor_rules_name_macos() {
     assert!(ADVISOR_RULES.starts_with("You are the Storage Saver AI Advisor for macOS."));
+}
+
+/// A disk image mounted under `/Volumes`, detached when dropped.
+struct MountedImage {
+    root: PathBuf,
+    _files: TempDir,
+}
+
+impl MountedImage {
+    fn new() -> Self {
+        let files = TempDir::new();
+        let image = files.0.join("drive.dmg");
+        let name = format!("storage-saver-{}", std::process::id());
+        let hdiutil = |args: &[&str]| {
+            let status = std::process::Command::new("hdiutil")
+                .args(args)
+                .arg(&image)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "hdiutil {args:?}");
+        };
+        hdiutil(&["create", "-size", "20m", "-fs", "HFS+", "-volname", &name]);
+        hdiutil(&["attach", "-noautoopen"]);
+        Self {
+            root: Path::new("/Volumes").join(name),
+            _files: files,
+        }
+    }
+}
+
+impl Drop for MountedImage {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("hdiutil")
+            .args(["detach", "-force"])
+            .arg(&self.root)
+            .status();
+    }
+}
+
+/// Mounts a disk image, so run by hand: `cargo test -- --ignored external_drive`.
+#[test]
+#[ignore]
+fn external_drive_is_listed_scanned_and_has_its_own_trash() {
+    let drive = MountedImage::new();
+    let root = &drive.root;
+    let folder = root.join("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("big.bin"), vec![1u8; 1024 * 1024]).unwrap();
+
+    assert!(volumes().iter().any(|volume| volume.path == *root));
+    let summary = volume_summary(Some(&folder)).unwrap();
+    assert!(summary.total > 0 && summary.total <= 20 * 1024 * 1024);
+
+    let stored = stored_for(root);
+    let (entries, _) = scan(stored, root, false);
+    assert_eq!(bytes_of(&entries, "folder"), 1024 * 1024);
+    let (_, walked) = scan(stored, root, false);
+    assert!(walked.is_empty(), "stored totals are reused: {walked:?}");
+    assert_eq!(largest_in(root, 1)[0].name, "big.bin");
+
+    // Finder is not asked to move a link, so this takes the plain move into the drive's Trash.
+    let link = root.join("link");
+    symlink("folder", &link).unwrap();
+    let trash = trash_dir_for(&link).unwrap();
+    assert!(trash.starts_with(root.join(".Trashes")));
+    let outcome = trash_path_into(
+        &link,
+        &trash,
+        stored,
+        &Mutex::new(Vec::new()),
+        platform::move_to_trash,
+    )
+    .unwrap();
+    assert_eq!(Path::new(&outcome.trash_path), trash.join("link"));
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert!(folder.exists());
 }

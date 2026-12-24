@@ -42,7 +42,7 @@ describe("LargestFilesView", () => {
 
   it("shows progress and stops while scanning", () => {
     scanState({ scanning: true, scanned: 1500 });
-    render(<LargestFilesView />);
+    render(<LargestFilesView root="/" />);
     expect(screen.getByText(/1,500 files read/)).toBeTruthy();
     expect(screen.getByText("Looking for the biggest files…")).toBeTruthy();
     expect(screen.getByText("Largest files found so far")).toBeTruthy();
@@ -50,9 +50,18 @@ describe("LargestFilesView", () => {
     expect(stop).toHaveBeenCalled();
   });
 
+  it("names what it is scanning", () => {
+    scanState({ scanning: true });
+    const { rerender } = render(<LargestFilesView root="/" />);
+    expect(screen.getByText(/^Scanning this Mac/)).toBeTruthy();
+    rerender(<LargestFilesView root="/Volumes/T7" />);
+    expect(screen.getByText(/^Scanning T7/)).toBeTruthy();
+    expect(useLargestScan).toHaveBeenLastCalledWith("/Volumes/T7");
+  });
+
   it("lists ranked files with their parent folder", () => {
     scanState({ files, scanned: 10 });
-    render(<LargestFilesView />);
+    render(<LargestFilesView root="/" />);
     expect(screen.getByText("Top 2 of 10 files")).toBeTruthy();
     expect(screen.getByText("/Users/me")).toBeTruthy();
     expect(screen.getByText("4.00 KB")).toBeTruthy();
@@ -62,7 +71,7 @@ describe("LargestFilesView", () => {
 
   it("reveals a file on double-click or Enter", () => {
     scanState({ files });
-    render(<LargestFilesView />);
+    render(<LargestFilesView root="/" />);
     const row = screen.getByText("disk.dmg").closest("button") as HTMLButtonElement;
     fireEvent.doubleClick(row);
     fireEvent.keyDown(row, { key: "Enter" });
@@ -74,7 +83,7 @@ describe("LargestFilesView", () => {
   it("shows a reveal failure until the next scan", async () => {
     revealItemInDir.mockRejectedValue("No such file");
     scanState({ files });
-    render(<LargestFilesView />);
+    render(<LargestFilesView root="/" />);
     fireEvent.doubleClick(screen.getByText("disk.dmg"));
     expect(await screen.findByText("No such file")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
@@ -83,10 +92,10 @@ describe("LargestFilesView", () => {
 
   it("shows scan errors and an empty result", () => {
     scanState({ error: "Full Disk Access required" });
-    const { rerender } = render(<LargestFilesView />);
+    const { rerender } = render(<LargestFilesView root="/" />);
     expect(screen.getAllByText("Full Disk Access required")).toHaveLength(2);
     scanState();
-    rerender(<LargestFilesView />);
+    rerender(<LargestFilesView root="/" />);
     expect(screen.getByText("No files found.")).toBeTruthy();
   });
 });
@@ -101,7 +110,7 @@ describe("LargestFilesView on Windows", () => {
 
   it("names this PC, File Explorer, Enter, and Windows parent paths", () => {
     scanState({ files: winFiles, scanning: true, scanned: 3 });
-    render(<LargestFilesView />);
+    render(<LargestFilesView root="" />);
     expect(screen.getByText(/Scanning this PC/)).toBeTruthy();
     expect(screen.getByText("Double-click a file to show it in File Explorer")).toBeTruthy();
     expect(screen.getByText("C:\\Users\\me")).toBeTruthy();

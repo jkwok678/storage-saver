@@ -113,7 +113,7 @@ pub(super) fn notable_item(notable: Notable) -> Option<SnapshotItem> {
 
 /// What the viewed folder holds, with the sizes already known. The top level is the volumes.
 fn current_children(dir_str: &str) -> Option<Vec<ChildEntry>> {
-    if platform::VIRTUAL_ROOT == Some(dir_str) {
+    if dir_str == platform::VIRTUAL_ROOT {
         return Some(volume_listing());
     }
     let dir = Path::new(dir_str);

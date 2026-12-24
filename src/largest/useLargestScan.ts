@@ -1,7 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, isWithin, runningInApp } from "../shared/format";
-import { platform } from "../shared/platform";
 import { useStopOnUnmount } from "../shared/useStopOnUnmount";
 
 export type LargestFile = {
@@ -14,19 +13,18 @@ type LargestEvent =
   | { event: "batch"; data: { files: LargestFile[]; scanned: number } }
   | { event: "done"; data: { scanned: number } };
 
-type LargestRequest = { path: string; limit: number };
+const LIMIT = 100;
 
-const fullDiskScan = (): LargestRequest => ({ path: platform().rootPath, limit: 100 });
-
-/** Walks the whole disk, streaming the running top-N largest files. */
-export function useLargestScan() {
-  const [request, setRequest] = useState(fullDiskScan);
+/** Walks everything under `root`, streaming the running top-N largest files. */
+export function useLargestScan(root: string) {
+  const [run, setRun] = useState(0);
   const [files, setFiles] = useState<LargestFile[]>([]);
   const [scanned, setScanned] = useState(0);
   const [scanning, setScanning] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const scanGen = useRef(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `run` scans again on rescan.
   useEffect(() => {
     const gen = ++scanGen.current;
     const isCurrent = () => scanGen.current === gen;
@@ -49,7 +47,7 @@ export function useLargestScan() {
       else setScanning(false);
     };
 
-    invoke("scan_largest_files", { ...request, onEvent: channel })
+    invoke("scan_largest_files", { path: root, limit: LIMIT, onEvent: channel })
       .then(() => {
         if (isCurrent()) setScanning(false);
       })
@@ -62,7 +60,7 @@ export function useLargestScan() {
     return () => {
       scanGen.current += 1;
     };
-  }, [request]);
+  }, [root, run]);
 
   useStopOnUnmount("stop_largest_scan");
 
@@ -72,7 +70,7 @@ export function useLargestScan() {
     if (runningInApp()) invoke("stop_largest_scan").catch(() => {});
   };
 
-  const rescan = () => setRequest(fullDiskScan());
+  const rescan = () => setRun((current) => current + 1);
 
   // Drops a trashed item from the list instead of reading the whole disk again.
   const forget = useCallback((path: string) => {

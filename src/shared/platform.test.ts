@@ -14,6 +14,7 @@ describe("platform on macOS", () => {
     const p = platform();
     expect([
       p.os,
+      p.startPath,
       p.rootPath,
       p.rootLabel,
       p.machine,
@@ -21,20 +22,38 @@ describe("platform on macOS", () => {
       p.trashName,
       p.trashTarget,
       p.enterKey,
-    ]).toEqual(["macos", "/", "This Mac", "Mac", "Finder", "Trash", "macOS Trash", "Return"]);
+    ]).toEqual(["macos", "/", "", "This Mac", "Mac", "Finder", "Trash", "macOS Trash", "Return"]);
     expect(p.pathKey("/Users/Me/")).toBe("/Users/Me/");
     expect(p.diskLabel("/")).toBe("Boot disk usage");
+    expect(p.diskLabel("")).toBe("This Mac disk usage");
+    expect(p.diskLabel("/Volumes/My Drive")).toBe("Disk usage of My Drive");
     expect(p.starterPrompts).toContain("Find developer caches, DerivedData, and build artifacts");
     expect(p.restoreHint(true)).toBe("Restore it with Put Back in Finder.");
     expect(p.restoreHint(false)).toMatch(/^Put Back is unavailable/);
   });
 
   it.each([
-    ["/", [["This Mac", "/"]]],
+    ["", [["This Mac", ""]]],
+    [
+      "/",
+      [
+        ["This Mac", ""],
+        ["Boot Disk", "/"],
+      ],
+    ],
+    [
+      "/Volumes/T7/Movies",
+      [
+        ["This Mac", ""],
+        ["T7", "/Volumes/T7"],
+        ["Movies", "/Volumes/T7/Movies"],
+      ],
+    ],
     [
       "/Users/me",
       [
-        ["This Mac", "/"],
+        ["This Mac", ""],
+        ["Boot Disk", "/"],
         ["Users", "/Users"],
         ["me", "/Users/me"],
       ],
@@ -46,7 +65,10 @@ describe("platform on macOS", () => {
   it.each([
     ["/Users/me", "/Users"],
     ["/Users", "/"],
-    ["/", "/"],
+    ["/", ""],
+    ["/Volumes/T7", ""],
+    ["/Volumes/T7/a", "/Volumes/T7"],
+    ["", ""],
   ])("parent of %s is %s", (path, parent) => {
     expect(platform().parentPath(path)).toBe(parent);
   });
@@ -57,6 +79,11 @@ describe("platform on macOS", () => {
     ["/ab", "/a", false],
     ["/a", "/", true],
     ["/A/b", "/a", false],
+    ["/Volumes/T7/a", "/", false],
+    ["/Volumes/T7/a", "/Volumes/T7", true],
+    ["/Volumes/T70/a", "/Volumes/T7", false],
+    ["/Volumes/T7", "", true],
+    ["", "/", false],
   ])("isWithin(%s, %s) is %s", (path, ancestor, expected) => {
     expect(platform().isWithin(path, ancestor)).toBe(expected);
   });
@@ -64,13 +91,27 @@ describe("platform on macOS", () => {
   it.each([
     ["/", true],
     ["/Users", false],
+    ["/Volumes/T7", true],
+    ["/Volumes/T7/a", false],
+    ["", false],
   ])("isVolumeRoot(%s) is %s", (path, expected) => {
     expect(platform().isVolumeRoot(path)).toBe(expected);
   });
 
-  it("has one volume and no virtual root", () => {
-    expect(platform().volumeOf("/Users/me")).toBe("/");
-    expect(platform().isVirtualRoot("")).toBe(false);
+  it.each([
+    ["/Users/me", "/", "this Mac"],
+    ["/Volumes/T7/a/b", "/Volumes/T7", "T7"],
+    ["", "", "this Mac"],
+  ])("volume and Largest Files scan for %j", (path, volume, target) => {
+    const p = platform();
+    expect(p.volumeOf(path)).toBe(volume);
+    expect(p.largestRoot(path)).toBe(volume);
+    expect(p.scanTarget(volume)).toBe(target);
+  });
+
+  it("lists drives at the top level", () => {
+    expect(platform().isVirtualRoot("")).toBe(true);
+    expect(platform().isVirtualRoot("/")).toBe(false);
   });
 
   it.each([
@@ -91,6 +132,7 @@ describe("platform on Windows", () => {
     const p = platform();
     expect([
       p.os,
+      p.startPath,
       p.rootPath,
       p.rootLabel,
       p.machine,
@@ -100,6 +142,7 @@ describe("platform on Windows", () => {
       p.enterKey,
     ]).toEqual([
       "windows",
+      "",
       "",
       "This PC",
       "PC",
@@ -200,6 +243,11 @@ describe("platform on Windows", () => {
     ["C:\\", false],
   ])("isVirtualRoot(%j) is %s", (path, expected) => {
     expect(platform().isVirtualRoot(path)).toBe(expected);
+  });
+
+  it("always scans every drive for Largest Files", () => {
+    expect(platform().largestRoot("D:\\data")).toBe("");
+    expect(platform().scanTarget("")).toBe("this PC");
   });
 
   it.each([

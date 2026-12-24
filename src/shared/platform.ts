@@ -4,6 +4,9 @@ type Crumb = { label: string; path: string };
 
 export type Platform = {
   os: Os;
+  /** Where the app opens. */
+  startPath: string;
+  /** The virtual top level that lists volumes instead of folders. */
   rootPath: string;
   rootLabel: string;
   machine: string;
@@ -21,12 +24,16 @@ export type Platform = {
   /** Whether `path` is `ancestor` or sits somewhere inside it. */
   isWithin: (path: string, ancestor: string) => boolean;
   isVolumeRoot: (path: string) => boolean;
-  /** The virtual top level that lists volumes instead of folders. */
+  /** Whether `path` is `rootPath`. */
   isVirtualRoot: (path: string) => boolean;
   /** The volume root that holds `path`. */
   volumeOf: (path: string) => string;
   /** Accessible name of the capacity meter for the volume at `volume`. */
   diskLabel: (volume: string) => string;
+  /** What Largest Files scans while the user is viewing `path`. */
+  largestRoot: (path: string) => string;
+  /** Names what a scan of `root` covers, as in "Scanning this Mac". */
+  scanTarget: (root: string) => string;
   restoreHint: (putBack: boolean) => string;
 };
 
@@ -36,9 +43,14 @@ const COMMON_PROMPTS = [
   "Explain my largest files and what can be cleaned up",
 ];
 
+/** The name of the macOS drive mounted at `volume`. */
+const macVolumeName = (volume: string) =>
+  volume === "/" ? "Boot Disk" : volume.slice(volume.lastIndexOf("/") + 1);
+
 const MAC: Platform = {
   os: "macos",
-  rootPath: "/",
+  startPath: "/",
+  rootPath: "",
   rootLabel: "This Mac",
   machine: "Mac",
   fileManager: "Finder",
@@ -51,26 +63,38 @@ const MAC: Platform = {
   isSettingsShortcut: (event) =>
     event.metaKey && !event.ctrlKey && !event.altKey && event.key === ",",
   breadcrumbs(path) {
-    const crumbs = [{ label: MAC.rootLabel, path: "/" }];
-    let current = "";
-    for (const part of path.split("/").filter(Boolean)) {
+    const crumbs = [{ label: MAC.rootLabel, path: "" }];
+    if (path === "") return crumbs;
+    const volume = MAC.volumeOf(path);
+    crumbs.push({ label: macVolumeName(volume), path: volume });
+    let current = volume === "/" ? "" : volume;
+    for (const part of path.slice(volume.length).split("/").filter(Boolean)) {
       current += `/${part}`;
       crumbs.push({ label: part, path: current });
     }
     return crumbs;
   },
   parentPath(path) {
+    if (path === "" || MAC.isVolumeRoot(path)) return "";
     const slash = path.lastIndexOf("/");
     return slash <= 0 ? "/" : path.slice(0, slash);
   },
   isWithin(path, ancestor) {
-    if (ancestor === "/") return path.startsWith("/");
+    if (ancestor === "") return true;
+    if (ancestor === "/") return MAC.volumeOf(path) === "/";
     return path === ancestor || path.startsWith(`${ancestor}/`);
   },
-  isVolumeRoot: (path) => path === "/",
-  isVirtualRoot: () => false,
-  volumeOf: () => "/",
-  diskLabel: () => "Boot disk usage",
+  isVolumeRoot: (path) => path !== "" && path === MAC.volumeOf(path),
+  isVirtualRoot: (path) => path === "",
+  volumeOf: (path) => (path === "" ? "" : (/^\/Volumes\/[^/]+/.exec(path)?.[0] ?? "/")),
+  diskLabel(volume) {
+    if (volume === "") return "This Mac disk usage";
+    return volume === "/" ? "Boot disk usage" : `Disk usage of ${macVolumeName(volume)}`;
+  },
+  // External drives can be slow and macOS asks before an app reads one, so the drive in view is
+  // scanned alone. This Mac scans them all.
+  largestRoot: (path) => MAC.volumeOf(path),
+  scanTarget: (root) => (root === "" || root === "/" ? "this Mac" : macVolumeName(root)),
   restoreHint: (putBack) =>
     putBack
       ? "Restore it with Put Back in Finder."
@@ -87,6 +111,7 @@ function normalizeWindowsPath(path: string): string {
 
 const WINDOWS: Platform = {
   os: "windows",
+  startPath: "",
   rootPath: "",
   rootLabel: "This PC",
   machine: "PC",
@@ -128,6 +153,8 @@ const WINDOWS: Platform = {
   volumeOf: (path) => (/^[A-Za-z]:/.test(path) ? `${path[0].toUpperCase()}:\\` : ""),
   diskLabel: (volume) =>
     volume === "" ? "This PC disk usage" : `Disk usage of ${volume.replace(/\\$/, "")}`,
+  largestRoot: () => "",
+  scanTarget: () => "this PC",
   restoreHint: (putBack) =>
     putBack
       ? "Restore it from the Recycle Bin."

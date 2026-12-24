@@ -12,10 +12,18 @@ import { platform } from "../shared/platform";
 import { type LargestFile, useLargestScan } from "./useLargestScan";
 import "./largest.css";
 
-function scanStatus(error: string | null, scanning: boolean, scanned: number, found: number) {
+type StatusInput = {
+  root: string;
+  error: string | null;
+  scanning: boolean;
+  scanned: number;
+  found: number;
+};
+
+function scanStatus({ root, error, scanning, scanned, found }: StatusInput) {
   if (error) return error;
   if (scanning)
-    return `Scanning this ${platform().machine} · ${scanned.toLocaleString()} files read`;
+    return `Scanning ${platform().scanTarget(root)} · ${scanned.toLocaleString()} files read`;
   return `Top ${found} of ${scanned.toLocaleString()} files`;
 }
 
@@ -25,11 +33,13 @@ function emptyText(error: string | null, scanning: boolean) {
 }
 
 type Props = {
+  /** The volume to scan, or the top level for all of them. */
+  root: string;
   trashed?: TrashedItem | null;
 };
 
-function LargestFilesView({ trashed }: Props = {}) {
-  const { files, scanned, scanning, error, stop, rescan, forget } = useLargestScan();
+function LargestFilesView({ root, trashed }: Props) {
+  const { files, scanned, scanning, error, stop, rescan, forget } = useLargestScan(root);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -54,7 +64,7 @@ function LargestFilesView({ trashed }: Props = {}) {
         <div className="largest-heading">
           <h2>Largest files</h2>
           <p className={error || actionError ? "status error" : "status"} aria-live="polite">
-            {actionError ?? scanStatus(error, scanning, scanned, files.length)}
+            {actionError ?? scanStatus({ root, error, scanning, scanned, found: files.length })}
           </p>
         </div>
         <div className="actions">

@@ -1,7 +1,7 @@
 //! Instructions and conversation text sent with an advisor question.
 
 use super::types::ChatTurn;
-use crate::platform::ADVISOR_RULES;
+use crate::platform::{ADVISOR_RULES, MACHINE, VIRTUAL_ROOT};
 use crate::scan::StorageSnapshot;
 
 pub(super) fn build_system_instructions(snapshot: &StorageSnapshot) -> String {
@@ -27,7 +27,11 @@ pub(super) fn build_system_instructions(snapshot: &StorageSnapshot) -> String {
     }
 
     if let Some(curr) = &snapshot.current_path {
-        let shown = if curr.is_empty() { "This PC" } else { curr };
+        let shown = if curr == VIRTUAL_ROOT {
+            format!("This {MACHINE}")
+        } else {
+            curr.clone()
+        };
         ctx.push_str(&format!("Currently Viewed Folder: {shown}\n"));
         if !snapshot.current_items.is_empty() {
             ctx.push_str("Items in Current Folder (sorted by size):\n");

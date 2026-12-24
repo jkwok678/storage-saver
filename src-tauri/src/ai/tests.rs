@@ -204,12 +204,13 @@ fn prompt_lists_each_volume_and_names_the_top_level() {
     };
     let text = build_system_instructions(&snapshot);
     let data = text.strip_prefix(ADVISOR_RULES).unwrap();
-    assert_eq!(
-        data,
+    let expected = format!(
         "Boot Disk: 50.0% full — 5.0 GB used of 10.0 GB total (5.0 GB available)\n\
          Data (D:): 25.0% full — 1.0 GB used of 4.0 GB total (3.0 GB available)\n\n\
-         Currently Viewed Folder: This PC\n"
+         Currently Viewed Folder: This {}\n",
+        crate::platform::MACHINE
     );
+    assert_eq!(data, expected);
 }
 
 #[cfg(windows)]

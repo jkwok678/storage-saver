@@ -4,5 +4,7 @@
 <dict>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Storage Saver asks Finder to move items to the Trash so you can restore them with Put Back.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Storage Saver reads external drives you open to show what takes up space on them.</string>
 </dict>
 </plist>

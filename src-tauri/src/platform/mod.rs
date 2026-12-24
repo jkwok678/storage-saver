@@ -16,6 +16,9 @@ pub(crate) mod winpath;
 #[cfg(not(any(target_os = "macos", windows)))]
 compile_error!("Storage Saver supports macOS and Windows only.");
 
+/// The path that lists every volume instead of a folder.
+pub(crate) const VIRTUAL_ROOT: &str = "";
+
 /// Identifies a file that other names may link to: volume and file id.
 pub(crate) type FileKey = (u64, u64);
 

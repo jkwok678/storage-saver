@@ -30,7 +30,7 @@ pub(super) async fn scan_directory(
 fn run_scan(path: String, refresh: bool, on_event: Channel<ScanEvent>) -> Result<(), String> {
     let generation = SCAN_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     let path = platform::normalize_input(&path)?;
-    if platform::VIRTUAL_ROOT == Some(path.as_str()) {
+    if path == platform::VIRTUAL_ROOT {
         scan_virtual_root(|event| on_event.send(event).is_ok());
         return Ok(());
     }

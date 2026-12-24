@@ -40,14 +40,15 @@ describe("errorText", () => {
 describe("breadcrumbs", () => {
   it("starts at This Mac and accumulates each segment", () => {
     expect(breadcrumbs("/Users/me")).toEqual([
-      { label: "This Mac", path: "/" },
+      { label: "This Mac", path: "" },
+      { label: "Boot Disk", path: "/" },
       { label: "Users", path: "/Users" },
       { label: "me", path: "/Users/me" },
     ]);
   });
 
-  it("is just the root for /", () => {
-    expect(breadcrumbs("/")).toEqual([{ label: "This Mac", path: "/" }]);
+  it("is just the root for the top level", () => {
+    expect(breadcrumbs("")).toEqual([{ label: "This Mac", path: "" }]);
   });
 });
 
@@ -96,7 +97,8 @@ describe("kindOf on Windows", () => {
 describe("survivingParent", () => {
   it("walks up to the closest surviving ancestor", () => {
     expect(survivingParent("/Users/me/sub", "/Users/me")).toBe("/Users");
-    expect(survivingParent("/", "/")).toBe("/");
+    expect(survivingParent("/", "/")).toBe("");
+    expect(survivingParent("", "")).toBe("");
   });
 
   describe("on Windows", () => {

@@ -113,7 +113,7 @@ describe("DiskMapView", () => {
     scanState();
     render(<DiskMapView initialPath="/Users/alice" onPathChange={onPathChange} available={null} />);
     fireEvent.click(screen.getByRole("button", { name: "This Mac" }));
-    expect(onPathChange).toHaveBeenCalledWith("/");
+    expect(onPathChange).toHaveBeenCalledWith("");
   });
 
   it("shows breadcrumb for the current path as static text", () => {

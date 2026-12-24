@@ -25,11 +25,19 @@ vi.mock("../shared/useStopOnUnmount", () => ({ useStopOnUnmount: vi.fn() }));
 const scanArgs = () => invoke.mock.calls[0]?.[1];
 
 describe("useLargestScan", () => {
-  it("scans from the root of the disk", () => {
+  it("scans the given volume", () => {
     invoke.mockClear().mockResolvedValue(undefined);
-    renderHook(() => useLargestScan());
+    renderHook(() => useLargestScan("/"));
     expect(invoke.mock.calls[0]?.[0]).toBe("scan_largest_files");
     expect(scanArgs()).toMatchObject({ path: "/", limit: 100 });
+  });
+
+  it("scans the same volume again on rescan", () => {
+    invoke.mockClear().mockResolvedValue(undefined);
+    const { result } = renderHook(() => useLargestScan("/Volumes/T7"));
+    act(() => result.current.rescan());
+    const scans = invoke.mock.calls.filter(([command]) => command === "scan_largest_files");
+    expect(scans.map(([, args]) => args.path)).toEqual(["/Volumes/T7", "/Volumes/T7"]);
   });
 
   describe("on Windows", () => {
@@ -37,13 +45,13 @@ describe("useLargestScan", () => {
 
     it("scans every drive through the empty path", () => {
       invoke.mockClear().mockResolvedValue(undefined);
-      renderHook(() => useLargestScan());
+      renderHook(() => useLargestScan(""));
       expect(scanArgs()).toMatchObject({ path: "", limit: 100 });
     });
 
     it("forgets trashed files case-insensitively on Windows", () => {
       invoke.mockClear().mockResolvedValue(undefined);
-      const { result } = renderHook(() => useLargestScan());
+      const { result } = renderHook(() => useLargestScan(""));
       act(() => {
         channel.current?.onmessage({
           event: "batch",

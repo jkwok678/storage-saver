@@ -234,7 +234,7 @@ fn recycle_bin_items_refused() {
 
 #[test]
 fn virtual_root_scan_lists_drives_without_storing() {
-    assert_eq!(platform::VIRTUAL_ROOT, Some(""));
+    assert_eq!(platform::VIRTUAL_ROOT, "");
     let mut entries = Vec::new();
     let mut done = false;
     scan_virtual_root(|event| {

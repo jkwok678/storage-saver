@@ -2,9 +2,9 @@
 
 Desktop disk usage analyzer and cleanup assistant for macOS and Windows, built with Tauri, React, and TypeScript.
 
-- **Browse**: folder-by-folder size table with sorting and live directory measurements.
+- **Browse**: folder-by-folder size table with sorting and live directory measurements, for the boot disk and any other local drive.
 - **Disk Map**: interactive sunburst chart of nested folders and free space.
-- **Largest Files**: streaming whole-disk scan of the largest files on your machine.
+- **Largest Files**: streaming scan of the largest files. On macOS it covers the drive you are viewing, or every drive from This Mac; on Windows it covers every fixed drive.
 - **AI Advisor**: read-only cleanup recommendations powered by your local Claude Code or Cursor CLI subscription, with safe move-to-Trash / Recycle Bin actions.
 
 ## Platforms

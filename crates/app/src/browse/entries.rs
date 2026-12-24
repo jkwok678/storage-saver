@@ -145,14 +145,17 @@ pub fn size_text(entry: &ChildEntry) -> String {
     }
 }
 
-/// `seconds` since the Unix epoch, like "Dec 24, 2026, 5:43 PM".
-pub fn format_date(seconds: Option<u64>, zone: TimeZone) -> String {
+/// `seconds` since the Unix epoch, like "Dec 24, 2026, 5:43 PM", or only the day.
+pub fn format_date(seconds: Option<u64>, with_time: bool, zone: TimeZone) -> String {
     seconds
         .and_then(|seconds| Timestamp::from_second(seconds.try_into().ok()?).ok())
         .map_or("—".into(), |time| {
-            time.to_zoned(zone)
-                .strftime("%b %-d, %Y, %-I:%M %p")
-                .to_string()
+            let format = if with_time {
+                "%b %-d, %Y, %-I:%M %p"
+            } else {
+                "%b %-d, %Y"
+            };
+            time.to_zoned(zone).strftime(format).to_string()
         })
 }
 
@@ -319,11 +322,15 @@ mod tests {
     fn dates_are_in_the_given_zone() {
         let zone = TimeZone::fixed(jiff::tz::offset(-5));
         assert_eq!(
-            format_date(Some(1_798_152_180), zone.clone()),
+            format_date(Some(1_798_152_180), true, zone.clone()),
             "Dec 24, 2026, 5:43 PM"
         );
-        assert_eq!(format_date(Some(u64::MAX), zone.clone()), "—");
-        assert_eq!(format_date(None, zone), "—");
+        assert_eq!(
+            format_date(Some(1_798_152_180), false, zone.clone()),
+            "Dec 24, 2026"
+        );
+        assert_eq!(format_date(Some(u64::MAX), true, zone.clone()), "—");
+        assert_eq!(format_date(None, true, zone), "—");
     }
 
     #[test]

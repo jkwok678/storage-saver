@@ -19,8 +19,11 @@ use super::view::ROW_HEIGHT;
 use crate::icons::AppIcon;
 use crate::paths::Os;
 
-/// Share of the width each column gets.
-const WIDTHS: [f32; 4] = [0.42, 0.21, 0.15, 0.22];
+/// Room for "1023 bytes", the longest size.
+const SIZE_WIDTH: Pixels = px(96.0);
+/// Room for a day, and for a day with its time.
+const DAY_WIDTH: Pixels = px(116.0);
+const TIME_WIDTH: Pixels = px(174.0);
 const FOLDER_ICON: u32 = 0x4c9df2;
 const FILE_ICON: u32 = 0x98989d;
 
@@ -102,10 +105,27 @@ impl EntryTable {
         };
         match column {
             SortKey::Name => entry.name.clone().into(),
-            SortKey::Modified => format_date(entry.modified, TimeZone::system()).into(),
+            SortKey::Modified => {
+                let with_time = column_width(column, self.width) >= TIME_WIDTH;
+                format_date(entry.modified, with_time, TimeZone::system()).into()
+            }
             SortKey::Size => size_text(entry).into(),
             SortKey::Kind => self.info(row).kind.clone(),
         }
+    }
+}
+
+/// A share of the table's width `total`. Sizes and dates never get too narrow to read: the other
+/// columns give way.
+pub fn column_width(key: SortKey, total: Pixels) -> Pixels {
+    let size = (total * 0.15).max(SIZE_WIDTH);
+    let modified = (total * 0.21).max(DAY_WIDTH);
+    let rest = (total - size - modified).max(px(0.0));
+    match key {
+        SortKey::Name => rest * 0.66,
+        SortKey::Modified => modified,
+        SortKey::Size => size,
+        SortKey::Kind => rest * 0.34,
     }
 }
 
@@ -121,7 +141,7 @@ impl TableDelegate for EntryTable {
     fn column(&self, index: usize, _: &App) -> Column {
         let key = SortKey::ALL[index];
         let column = Column::new(key.label(), key.label())
-            .width((self.width * WIDTHS[index]).floor())
+            .width(column_width(key, self.width).floor())
             .p_0();
         if key == SortKey::Size {
             column.text_right()
@@ -318,5 +338,20 @@ impl TableDelegate for EntryTable {
     /// Keeps the selection on its entry when the rows move.
     fn row_key(&self, row: usize, _: &App) -> Option<SelectionKey> {
         Some(self.info(row).path.clone().into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_fill_the_table_and_keep_sizes_readable() {
+        for total in [px(400.0), px(520.0), px(1200.0)] {
+            let widths = SortKey::ALL.map(|key| column_width(key, total));
+            let sum = widths.iter().fold(px(0.0), |sum, width| sum + *width);
+            assert!((sum - total).abs() < px(0.1), "{widths:?}");
+            assert!(column_width(SortKey::Size, total) >= SIZE_WIDTH);
+        }
     }
 }

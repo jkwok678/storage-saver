@@ -10,11 +10,12 @@ use gpui_kit::{
 use storage_saver_core::ai::AiRecommendation;
 use storage_saver_core::scan::TrashOutcome;
 
-use super::style::{GREEN, RED, filled};
+use super::style::{RED, filled};
 use super::trash::{CardId, Trash};
 use crate::format::format_bytes;
 use crate::icons::AppIcon;
 use crate::paths::Os;
+use crate::theme::{GREY, palette};
 
 /// `message` scopes the prompt to one reply when the same path is recommended twice.
 pub fn card(
@@ -32,9 +33,9 @@ pub fn card(
     let moved = flow.is_moved(&rec.path);
     let prompting = !moved && rec.exists && flow.is_prompting(&id);
     let (background, border) = if moved {
-        (0x1f2a22, 0x2b5434)
+        palette(cx).moved_card
     } else {
-        (0x2c2c30, 0x3c3c42)
+        palette(cx).card
     };
     let error = flow.error(&rec.path).map(|error| {
         LiveRegion::new("error", error.to_string())
@@ -76,7 +77,7 @@ pub fn card(
             this.child(
                 div()
                     .text_size(px(11.5))
-                    .text_color(rgb(0xc7c7cc))
+                    .text_color(rgb(palette(cx).reason))
                     .child(rec.reason.clone()),
             )
         })
@@ -114,9 +115,9 @@ fn header(rec: &AiRecommendation, whole_path: bool, cx: &App) -> impl IntoElemen
         AppIcon::File
     };
     let (background, color) = if rec.safety == "safe" {
-        (0x1b3824, GREEN)
+        palette(cx).safe
     } else {
-        (0x3b2816, 0xffaa44)
+        palette(cx).review
     };
     let tooltip = SharedString::from(rec.path.clone());
     div()
@@ -144,7 +145,7 @@ fn header(rec: &AiRecommendation, whole_path: bool, cx: &App) -> impl IntoElemen
                         .when(!whole_path, |this| this.truncate())
                         .text_size(px(10.5))
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(rgb(0x8e8e93))
+                        .text_color(rgb(GREY))
                         .child(rec.path.clone()),
                 ),
         )
@@ -182,12 +183,12 @@ fn buttons(id: CardId, trash: &Entity<Trash>, cx: &App) -> Div {
     let flow = trash.read(cx);
     let red = ButtonCustomVariant::new(cx)
         .color(rgb(RED).into())
-        .foreground(rgb(0xff6b78).into())
-        .hover(rgb(0x48262b).into())
-        .active(rgb(0x48262b).into());
+        .foreground(rgb(palette(cx).delete).into())
+        .hover(rgb(palette(cx).delete_hover).into())
+        .active(rgb(palette(cx).delete_hover).into());
     let reveal = small("reveal")
         .outline()
-        .border_color(rgb(0x48484e))
+        .border_color(rgb(palette(cx).outline))
         .icon(Icon::from(AppIcon::Reveal))
         .label(format!("Show in {}", os.file_manager()))
         .tooltip(format!("Show item in {}", os.file_manager()))
@@ -229,6 +230,7 @@ fn prompt(id: CardId, trash: &Entity<Trash>, cx: &App) -> impl IntoElement + use
     let name = Os::current().trash_name();
     let flow = trash.read(cx);
     let moving = flow.is_busy();
+    let (background, border) = palette(cx).confirm;
     let confirm = filled(small("confirm"), RED, 0xd70015, cx)
         .label(if moving {
             "Moving…".into()
@@ -272,15 +274,15 @@ fn prompt(id: CardId, trash: &Entity<Trash>, cx: &App) -> impl IntoElement + use
         .py(px(4.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(rgb(0x6e2730))
-        .bg(rgb(0x3a1e22))
+        .border_color(rgb(border))
+        .bg(rgb(background))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0xff6b78))
+                .text_color(rgb(palette(cx).delete))
                 .child(format!("Move to {name}?")),
         )
         .child(confirm)
@@ -305,7 +307,7 @@ fn moved_info(outcome: Option<&TrashOutcome>, cx: &App) -> AnyElement {
                 .gap(px(4.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(GREEN))
+                .text_color(rgb(palette(cx).moved))
                 .child(Icon::from(AppIcon::Check).size(px(13.0)))
                 .child(LiveRegion::new(
                     "moved",

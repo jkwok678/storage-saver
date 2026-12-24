@@ -6,29 +6,31 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, ElementId, HighlightStyle, Hsla, ImageCacheError, ImageSource, Overflow, SharedString,
-    StyleRefinement, Styled as _, px, rems, rgba,
+    App, ElementId, HighlightStyle, ImageCacheError, ImageSource, Overflow, SharedString,
+    StyleRefinement, Styled as _, px, rems,
 };
+
+use crate::theme::{overlay, palette};
 
 /// Text from `prepare`, with selectable text. Images show as their description only, and links
 /// open only when they lead to a website.
 pub fn view(id: impl Into<ElementId>, text: SharedString, cx: &App) -> TextView {
-    let mut scrolled = StyleRefinement::default();
+    let mut scrolled = StyleRefinement::default().bg(cx.theme().group_box);
     scrolled.overflow.x = Some(Overflow::Scroll);
     let head = StyleRefinement::default()
-        .bg(rgba(0xffffff14))
+        .bg(overlay(palette(cx).table_head))
         .text_color(cx.theme().muted_foreground);
     let mut style = TextViewStyle::default()
         .paragraph_gap(rems(0.4))
         .heading_font_size(|_, _| px(13.5))
         .inline_code(HighlightStyle {
-            background_color: Some(Hsla::from(rgba(0xffffff1a))),
+            background_color: Some(overlay(palette(cx).code)),
             ..Default::default()
         })
         .table(scrolled)
         .table_head(head);
     style.highlight_theme = cx.theme().highlight_theme.clone();
-    style.is_dark = true;
+    style.is_dark = cx.theme().is_dark();
 
     TextView::markdown(id, text)
         .style(style)

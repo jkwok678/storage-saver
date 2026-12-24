@@ -2,6 +2,8 @@
 
 use storage_saver_core::scan::ChildEntry;
 
+use crate::locale::decimal;
+
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {
@@ -14,14 +16,17 @@ pub fn format_bytes(bytes: u64) -> String {
         unit += 1;
     }
     let digits = if value >= 10.0 { 1 } else { 2 };
-    format!("{value:.digits$} {}", UNITS[unit])
+    format!("{} {}", decimal(value, digits), UNITS[unit])
 }
 
 pub fn percent_of_parent(bytes: u64, parent_bytes: u64) -> String {
     if parent_bytes == 0 {
-        return "0.0%".into();
+        return format!("{}%", decimal(0.0, 1));
     }
-    format!("{:.1}%", bytes as f64 / parent_bytes as f64 * 100.0)
+    format!(
+        "{}%",
+        decimal(bytes as f64 / parent_bytes as f64 * 100.0, 1)
+    )
 }
 
 /// How far a scan of `entries` has got, or how many there are once it is done.

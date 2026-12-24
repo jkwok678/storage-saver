@@ -10,6 +10,7 @@ mod folder_scan;
 mod format;
 mod icons;
 mod largest;
+mod locale;
 mod paths;
 mod settings;
 mod shell;

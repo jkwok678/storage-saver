@@ -7,10 +7,10 @@ use gpui_kit::{
 use storage_saver_core::ai::AiRecommendation;
 
 use super::chat::{Author, Message, Outcome};
-use super::style::PURPLE;
 use super::trash::Trash;
 use super::{card, markdown};
 use crate::icons::AppIcon;
+use crate::theme::palette;
 
 pub fn message(message: &Message, trash: &Entity<Trash>, cx: &App) -> impl IntoElement + use<> {
     let text = (!message.shown.is_empty())
@@ -30,12 +30,13 @@ pub fn message(message: &Message, trash: &Entity<Trash>, cx: &App) -> impl IntoE
         .flex_none()
         .w_full()
         .flex();
+    let (background, border) = palette(cx).reply;
     match &message.author {
         Author::User => row.aria_label("You").justify_end().child(
             bubble
                 .bg(cx.theme().link)
                 .rounded_br(px(4.0))
-                .children(text),
+                .children(text.map(|text| text.text_color(gpui_kit::white()))),
         ),
         Author::Assistant {
             label,
@@ -44,12 +45,12 @@ pub fn message(message: &Message, trash: &Entity<Trash>, cx: &App) -> impl IntoE
         } => row.aria_label(label.clone()).child(
             bubble
                 .border_1()
-                .border_color(rgb(0x36363a))
-                .bg(rgb(0x2a2a2e))
+                .border_color(rgb(border))
+                .bg(rgb(background))
                 .rounded_bl(px(4.0))
                 // Cards need the room, and streamed text should not widen its bubble as it grows.
                 .w_full()
-                .child(badge(label.clone()))
+                .child(badge(label.clone(), cx))
                 .children(text)
                 .when(*outcome == Some(Outcome::Stopped), |this| {
                     this.child(
@@ -73,7 +74,7 @@ pub fn message(message: &Message, trash: &Entity<Trash>, cx: &App) -> impl IntoE
 }
 
 /// Who answered.
-fn badge(label: SharedString) -> impl IntoElement {
+fn badge(label: SharedString, cx: &App) -> impl IntoElement + use<> {
     div()
         .flex()
         .items_center()
@@ -81,7 +82,7 @@ fn badge(label: SharedString) -> impl IntoElement {
         .mb(px(6.0))
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(PURPLE))
+        .text_color(rgb(palette(cx).purple))
         .child(Icon::from(AppIcon::Sparkles).size(px(12.0)).flex_none())
         .child(div().min_w_0().child(label.to_uppercase()))
 }

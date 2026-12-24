@@ -5,7 +5,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, FontWeight, Role, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*, px, rgb,
 };
 
 use crate::OpenSettings;
@@ -18,6 +18,7 @@ use crate::largest::LargestFilesView;
 use crate::paths::Os;
 use crate::settings::SettingsView;
 use crate::state::AppState;
+use crate::theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -71,6 +72,7 @@ impl Shell {
         // Keyboard input goes nowhere until something has focus.
         focus.focus(window, cx);
         listen_for_settings(window, cx);
+        theme::follow_system(window, cx);
         let backend = state.read(cx).backend();
         Self {
             providers: cx.new(|_| AiProviders::new(backend)),
@@ -138,6 +140,7 @@ impl Shell {
                 .toggled(selected)
                 .on_click(cx.listener(move |this, _, window, cx| this.show(view, window, cx)))
         });
+        let toggle_on = rgb(theme::palette(cx).toggle_on);
         let in_settings = self.view == View::Settings;
         div()
             .flex()
@@ -181,6 +184,7 @@ impl Shell {
                             .label("AI Advisor")
                             .selected(self.ai_open)
                             .toggled(self.ai_open)
+                            .when(self.ai_open, |this| this.bg(toggle_on))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.toggle_ai(window, cx)),
                             ),
@@ -196,6 +200,7 @@ impl Shell {
                             .tooltip(format!("Settings ({})", Os::current().settings_shortcut()))
                             .selected(in_settings)
                             .toggled(in_settings)
+                            .when(in_settings, |this| this.bg(toggle_on))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let next = if in_settings {
                                     View::Browse

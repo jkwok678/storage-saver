@@ -9,13 +9,36 @@ publish = false
 storage-saver-core = { path = "../core" }
 async-channel = "2"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
-jiff = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Brings the matching GPUI, which is pre-1.0 and breaks its API between releases.
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSDate",
+    "NSDateFormatter",
+    "NSFormatter",
+    "NSLocale",
+    "NSNumberFormatter",
+    "NSString",
+    "NSTimeZone",
+    "NSValue",
+] }
+
+[target.'cfg(windows)'.dependencies]
+# Reads the settings of the Tauri app, from its web view.
+rusty-leveldb = "4"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Time",
+] }
+
 [dev-dependencies]
+rusty-leveldb = "4"
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["test-support"] }
 
 [build-dependencies]

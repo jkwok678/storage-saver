@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Real files from a browser, which must stay as they are.
+crates/app/testdata/local-storage/** binary

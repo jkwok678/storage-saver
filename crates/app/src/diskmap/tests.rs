@@ -202,6 +202,14 @@ mod layout_rules {
     }
 }
 
+/// `path` as this system writes it, so that it splits into the same folders everywhere.
+fn native(path: &str) -> String {
+    match Os::current() {
+        Os::Windows if !path.is_empty() => format!("C:{}", path.replace('/', "\\")),
+        _ => path.into(),
+    }
+}
+
 /// Answers from fixed listings and records what was asked.
 #[derive(Default)]
 struct FakeBackend {
@@ -214,7 +222,7 @@ impl FakeBackend {
         Arc::new(Self {
             listings: listings
                 .into_iter()
-                .map(|(path, entries)| (path.to_string(), entries))
+                .map(|(path, entries)| (native(path), entries))
                 .collect(),
             scans: Mutex::default(),
         })
@@ -266,14 +274,20 @@ fn sample() -> Arc<FakeBackend> {
         (
             "/r",
             vec![
-                dir("/r/a", 6000),
-                dir("/r/b", 3000),
-                dir("/r/slim", 10),
-                failed("/r/locked"),
+                dir(&native("/r/a"), 6000),
+                dir(&native("/r/b"), 3000),
+                dir(&native("/r/slim"), 10),
+                failed(&native("/r/locked")),
             ],
         ),
-        ("/r/a", vec![dir("/r/a/c", 5000), file("/r/a/f.txt", 1000)]),
-        ("/r/a/c", vec![file("/r/a/c/g.txt", 5000)]),
+        (
+            "/r/a",
+            vec![
+                dir(&native("/r/a/c"), 5000),
+                file(&native("/r/a/f.txt"), 1000),
+            ],
+        ),
+        ("/r/a/c", vec![file(&native("/r/a/c/g.txt"), 5000)]),
     ])
 }
 
@@ -283,7 +297,7 @@ fn open<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<DiskMapView>, &'a mut VisualTestContext) {
     cx.update(crate::init);
-    let (backend, path) = (backend.clone(), path.to_string());
+    let (backend, path) = (backend.clone(), native(path));
     let mut view = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let disk_map = cx.new(|cx| DiskMapView::new(backend, path, window, cx));
@@ -322,7 +336,7 @@ fn scans_the_root_then_each_folder_wide_enough_for_a_ring(cx: &mut TestAppContex
     let (view, cx) = open(&backend, "/r", cx);
 
     // `/r/b` cannot be listed, which only costs it its ring.
-    let expected = ["/r", "/r/a", "/r/b", "/r/a/c"].map(|path| (path.to_string(), false));
+    let expected = ["/r", "/r/a", "/r/b", "/r/a/c"].map(|path| (native(path), false));
     assert_eq!(backend.take_scans(), expected);
     view.read_with(cx, |view, cx| {
         assert_eq!(view.status(cx), "4 items");
@@ -333,7 +347,10 @@ fn scans_the_root_then_each_folder_wide_enough_for_a_ring(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn the_top_level_lists_volumes_without_walking_into_them(cx: &mut TestAppContext) {
-    let backend = FakeBackend::new(vec![("", vec![file("/ignored", 1), dir("/", 5000)])]);
+    let backend = FakeBackend::new(vec![(
+        "",
+        vec![file(&native("/ignored"), 1), dir(&native("/"), 5000)],
+    )]);
     open(&backend, "", cx);
     assert_eq!(backend.take_scans(), [(String::new(), false)]);
 }
@@ -347,7 +364,7 @@ fn refresh_walks_only_the_root_again(cx: &mut TestAppContext) {
     // Crumbs come first in tab order: This Mac, Boot Disk, then Refresh.
     press("tab tab tab enter", cx);
     let scans = backend.take_scans();
-    assert_eq!(scans[0], ("/r".to_string(), true));
+    assert_eq!(scans[0], (native("/r"), true));
     assert!(scans[1..].iter().all(|(_, refresh)| !refresh));
     assert_eq!(scans.len(), 4);
 }
@@ -358,12 +375,12 @@ fn clicking_a_folder_opens_it(cx: &mut TestAppContext) {
     let position = centre_of("c", &view, cx);
     cx.simulate_click(position, Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(path(&view, cx), "/r/a/c");
+    assert_eq!(path(&view, cx), native("/r/a/c"));
 
     // Its only slice is its files, which do not open.
     let position = centre_of("Files", &view, cx);
     cx.simulate_click(position, Modifiers::default());
-    assert_eq!(path(&view, cx), "/r/a/c");
+    assert_eq!(path(&view, cx), native("/r/a/c"));
 }
 
 #[gpui_kit::test]
@@ -371,11 +388,11 @@ fn slices_and_breadcrumbs_work_from_the_keyboard(cx: &mut TestAppContext) {
     let (view, cx) = open(&sample(), "/r", cx);
     // Past two crumbs and Refresh to the largest folder.
     press("tab tab tab tab space", cx);
-    assert_eq!(path(&view, cx), "/r/a");
+    assert_eq!(path(&view, cx), native("/r/a"));
 
     // Focus starts over: This Mac, Boot Disk, r.
     press("tab tab tab enter", cx);
-    assert_eq!(path(&view, cx), "/r");
+    assert_eq!(path(&view, cx), native("/r"));
 }
 
 #[gpui_kit::test]
@@ -397,21 +414,21 @@ fn right_click_does_not_open_a_folder(cx: &mut TestAppContext) {
     let position = centre_of("Other", &view, cx);
     cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::default());
     cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::default());
-    assert_eq!(path(&view, cx), "/r");
+    assert_eq!(path(&view, cx), native("/r"));
 }
 
 #[gpui_kit::test]
 fn a_new_scan_replaces_one_still_running(cx: &mut TestAppContext) {
     let (view, cx) = open(&sample(), "/r", cx);
     view.update_in(cx, |view, window, cx| {
-        view.navigate("/r/a".into(), window, cx);
-        view.navigate("/r/a/c".into(), window, cx);
+        view.navigate(native("/r/a"), window, cx);
+        view.navigate(native("/r/a/c"), window, cx);
     });
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
         assert_eq!(names(&view.nodes), ["Files"]);
         assert!(!view.scan.read(cx).scanning);
-        assert!(!view.scan.read(cx).listings.contains_key("/r/a"));
+        assert!(!view.scan.read(cx).listings.contains_key(&native("/r/a")));
     });
 }
 
@@ -423,7 +440,7 @@ fn problems_are_shown_in_place_of_the_chart(cx: &mut TestAppContext) {
     assert_eq!(message(cx).as_deref(), Some("This folder is empty."));
 
     view.update_in(cx, |view, window, cx| {
-        view.navigate("/missing".into(), window, cx);
+        view.navigate(native("/missing"), window, cx);
     });
     cx.run_until_parked();
     assert_eq!(message(cx).as_deref(), Some("No such folder"));

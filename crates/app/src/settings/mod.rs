@@ -11,6 +11,7 @@ use gpui_kit::{
 
 use crate::ai::{AiProviders, ProviderId, error_banner, style};
 use crate::paths::Os;
+use crate::theme::palette;
 
 pub struct SettingsView {
     providers: Entity<AiProviders>,
@@ -179,10 +180,10 @@ impl Render for SettingsView {
                                 .border_1()
                                 .border_color(cx.theme().border)
                                 .child(first)
-                                .child(div().h(px(1.0)).bg(rgb(style::BAR_BORDER)))
+                                .child(div().h(px(1.0)).bg(rgb(palette(cx).bar_border)))
                                 .child(second),
                         )
-                        .children(error.map(error_banner)),
+                        .children(error.map(|error| error_banner(error, cx))),
                 ),
             )
     }

@@ -8,7 +8,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, Context, Entity, Focusable as _, KeyDownEvent, Pixels, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*, px, rgb,
 };
 
 use super::entries::openable;
@@ -17,6 +17,7 @@ use super::table::EntryTable;
 use crate::crumbs::{breadcrumbs, location_bar};
 use crate::format::{format_bytes, scan_status};
 use crate::state::{AppEvent, AppState};
+use crate::theme::palette;
 
 pub(super) const ROW_HEIGHT: Pixels = px(28.0);
 
@@ -212,7 +213,7 @@ impl Render for BrowseView {
             .border_t_1()
             .border_color(theme.border)
             .rounded_b(px(9.0))
-            .bg(theme.muted)
+            .bg(rgb(palette(cx).table_bar))
             .text_color(theme.muted_foreground)
             .text_size(px(12.0))
             .child(div().min_w_0().truncate().child(self.summary(cx)))
@@ -259,7 +260,7 @@ impl Render for BrowseView {
                                     .w_full()
                                     .h(ROW_HEIGHT)
                                     .rounded_t(px(9.0))
-                                    .bg(theme.muted),
+                                    .bg(rgb(palette(cx).table_bar)),
                             )
                             .child(
                                 DataTable::new(&self.table)

@@ -4,10 +4,10 @@ use std::cmp::Ordering;
 
 use gpui_kit::SharedString;
 use icu_normalizer::DecomposingNormalizer;
-use jiff::{Timestamp, tz::TimeZone};
 use storage_saver_core::scan::ChildEntry;
 
 use crate::format::format_bytes;
+use crate::locale;
 use crate::paths::Os;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,18 +145,11 @@ pub fn size_text(entry: &ChildEntry) -> String {
     }
 }
 
-/// `seconds` since the Unix epoch, like "Dec 24, 2026, 5:43 PM", or only the day.
-pub fn format_date(seconds: Option<u64>, with_time: bool, zone: TimeZone) -> String {
+/// `seconds` since the Unix epoch, or only the day.
+pub fn date_text(seconds: Option<u64>, with_time: bool) -> String {
     seconds
-        .and_then(|seconds| Timestamp::from_second(seconds.try_into().ok()?).ok())
-        .map_or("—".into(), |time| {
-            let format = if with_time {
-                "%b %-d, %Y, %-I:%M %p"
-            } else {
-                "%b %-d, %Y"
-            };
-            time.to_zoned(zone).strftime(format).to_string()
-        })
+        .and_then(|seconds| locale::date(seconds, with_time))
+        .unwrap_or_else(|| "—".into())
 }
 
 fn kind_of(os: Os, entry: &ChildEntry) -> SharedString {
@@ -319,18 +312,10 @@ mod tests {
     }
 
     #[test]
-    fn dates_are_in_the_given_zone() {
-        let zone = TimeZone::fixed(jiff::tz::offset(-5));
-        assert_eq!(
-            format_date(Some(1_798_152_180), true, zone.clone()),
-            "Dec 24, 2026, 5:43 PM"
-        );
-        assert_eq!(
-            format_date(Some(1_798_152_180), false, zone.clone()),
-            "Dec 24, 2026"
-        );
-        assert_eq!(format_date(Some(u64::MAX), true, zone.clone()), "—");
-        assert_eq!(format_date(None, true, zone), "—");
+    fn a_missing_or_impossible_date_is_a_dash() {
+        assert_eq!(date_text(None, true), "—");
+        assert_eq!(date_text(Some(u64::MAX), true), "—");
+        assert!(date_text(Some(1_798_152_180), false).contains("24"));
     }
 
     #[test]

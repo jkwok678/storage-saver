@@ -11,7 +11,7 @@ use gpui_kit::{
 use storage_saver_core::scan::{LargestEvent, LargestFile};
 
 use super::scan::walk;
-use super::view::{LargestFilesView, grouped};
+use super::view::LargestFilesView;
 use crate::paths::Os;
 use crate::test_support::{FakeBackend, open_view};
 
@@ -327,16 +327,4 @@ fn an_empty_result_and_a_failed_scan_are_explained(cx: &mut TestAppContext) {
     });
     assert_eq!(message(&view, cx).as_deref(), Some("path must be a folder"));
     assert_eq!(status(&view, cx), "path must be a folder");
-}
-
-#[test]
-fn counts_are_grouped_by_thousands() {
-    for (count, text) in [
-        (0, "0"),
-        (999, "999"),
-        (1500, "1,500"),
-        (1234567, "1,234,567"),
-    ] {
-        assert_eq!(grouped(count), text);
-    }
 }

@@ -11,9 +11,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels, Render,
-    Role, ScrollHandle, Subscription, TestSupportExt as _, Window, canvas, div, linear_color_stop,
-    linear_gradient, prelude::*, px, rgb,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels,
+    Render, Role, ScrollHandle, Subscription, TestSupportExt as _, Window, canvas, div,
+    linear_color_stop, linear_gradient, prelude::*, px, rgb,
 };
 
 use super::chat::{Ask, Chat};
@@ -22,12 +22,13 @@ use super::message::message;
 use super::picker::ModelPicker;
 use super::prefs::Prefs;
 use super::providers::{AiProviders, ProviderId};
-use super::style::{BAR, BAR_BORDER, PURPLE, RED, primary};
+use super::style::{RED, primary};
 use super::trash::Trash;
 use super::width::PanelWidth;
 use crate::icons::AppIcon;
 use crate::paths::Os;
 use crate::state::AppState;
+use crate::theme::{GREY, palette};
 
 /// Inside the panel's rounded border, which does not clip its corners.
 const INNER_RADIUS: Pixels = px(11.0);
@@ -153,8 +154,8 @@ impl AiAdvisorPanel {
             .py(px(10.0))
             .rounded_t(INNER_RADIUS)
             .border_b_1()
-            .border_color(rgb(BAR_BORDER))
-            .bg(rgb(BAR))
+            .border_color(rgb(palette(cx).bar_border))
+            .bg(rgb(palette(cx).bar))
             .child(
                 div()
                     .flex()
@@ -223,8 +224,8 @@ impl AiAdvisorPanel {
             .px(px(14.0))
             .py(px(10.0))
             .border_b_1()
-            .border_color(rgb(BAR_BORDER))
-            .bg(rgb(0x262629))
+            .border_color(rgb(palette(cx).bar_border))
+            .bg(rgb(palette(cx).account_bar))
             .child(
                 div()
                     .id("providers")
@@ -234,7 +235,7 @@ impl AiAdvisorPanel {
                     .gap(px(2.0))
                     .p(px(2.0))
                     .rounded(px(7.0))
-                    .bg(cx.theme().background)
+                    .bg(rgb(palette(cx).tab_track))
                     .children(tabs),
             )
             .child(
@@ -277,6 +278,7 @@ impl AiAdvisorPanel {
                 .collect()
         };
         let chat = self.chat.read(cx);
+        let (progress, on_progress) = palette(cx).progress;
         let status = chat.status.clone().map(|status| {
             div()
                 .flex()
@@ -286,8 +288,8 @@ impl AiAdvisorPanel {
                 .px(px(12.0))
                 .py(px(8.0))
                 .rounded(px(8.0))
-                .bg(rgb(0x1c2b42))
-                .text_color(rgb(0x64b5f6))
+                .bg(rgb(progress))
+                .text_color(rgb(on_progress))
                 .text_size(px(12.0))
                 .child(Spinner::new().small().color(cx.theme().link))
                 .child(LiveRegion::new("progress", status).min_w_0())
@@ -301,7 +303,7 @@ impl AiAdvisorPanel {
                     .label(format!("Sign in to {} in Settings", provider.name()))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AiPanelEvent::OpenSettings)))
             });
-            error_banner(error.to_string())
+            error_banner(error.to_string(), cx)
                 .flex_none()
                 .items_start()
                 .children(connect)
@@ -350,12 +352,14 @@ impl AiAdvisorPanel {
     /// Shown before the first question.
     fn empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let provider = self.picker.read(cx).provider().name();
+        let (from, to) = palette(cx).icon_fill;
         let icon = linear_gradient(
             135.0,
-            linear_color_stop(rgb(0x3a2254), 0.0),
-            linear_color_stop(rgb(0x203554), 1.0),
+            linear_color_stop(rgb(from), 0.0),
+            linear_color_stop(rgb(to), 1.0),
         );
         let muted = cx.theme().muted_foreground;
+        let starter = palette(cx).starter;
         let prompts = Os::current().starter_prompts();
         let prompts = prompts.into_iter().enumerate().map(|(index, prompt)| {
             Button::new(("prompt", index))
@@ -364,7 +368,7 @@ impl AiAdvisorPanel {
                 .h_auto()
                 .px(px(10.0))
                 .py(px(8.0))
-                .bg(rgb(0x28282c))
+                .bg(rgb(starter))
                 .accessibility_label(prompt)
                 .child(
                     div()
@@ -392,7 +396,7 @@ impl AiAdvisorPanel {
                     .size(px(36.0))
                     .rounded(px(10.0))
                     .bg(icon)
-                    .text_color(rgb(PURPLE))
+                    .text_color(rgb(palette(cx).purple))
                     .child(Icon::from(AppIcon::Sparkles).size(px(20.0))),
             )
             .child(
@@ -426,7 +430,7 @@ impl AiAdvisorPanel {
                         div()
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x8e8e93))
+                            .text_color(rgb(GREY))
                             .child("SUGGESTED QUESTIONS:"),
                     )
                     .children(prompts),
@@ -463,15 +467,16 @@ impl AiAdvisorPanel {
             .py(px(10.0))
             .rounded_b(INNER_RADIUS)
             .border_t_1()
-            .border_color(rgb(BAR_BORDER))
-            .bg(rgb(BAR))
+            .border_color(rgb(palette(cx).bar_border))
+            .bg(rgb(palette(cx).bar))
             .children(tools)
             .child(self.composer.clone())
     }
 }
 
 /// `error` in a box of its own, read out at once.
-pub fn error_banner(error: String) -> gpui_kit::Div {
+pub fn error_banner(error: String, cx: &App) -> gpui_kit::Div {
+    let (background, color) = palette(cx).error;
     div()
         .flex()
         .flex_col()
@@ -479,14 +484,14 @@ pub fn error_banner(error: String) -> gpui_kit::Div {
         .px(px(10.0))
         .py(px(6.0))
         .rounded(px(6.0))
-        .bg(rgb(0x3b2816))
-        .text_color(rgb(0xffaa44))
+        .bg(rgb(background))
+        .text_color(rgb(color))
         .text_size(px(11.5))
         .child(LiveRegion::new("error", error).assertive().w_full())
 }
 
 impl Focusable for AiAdvisorPanel {
-    fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }

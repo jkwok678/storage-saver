@@ -132,7 +132,7 @@ impl DiskMapView {
             .child(
                 canvas(
                     move |bounds, _, _| chart_bounds.set(bounds),
-                    move |bounds, _, window, _| slices.paint(bounds, window),
+                    move |bounds, _, window, cx| slices.paint(bounds, window, cx),
                 )
                 .size_full(),
             )
@@ -185,7 +185,7 @@ struct Slices {
 }
 
 impl Slices {
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
         let scale = bounds.size.width / VIEWBOX;
         for node in self.nodes.iter() {
             let mut fill = PathBuilder::fill();
@@ -193,7 +193,7 @@ impl Slices {
                 continue;
             }
             if let Ok(path) = fill.build() {
-                window.paint_path(path, self.fill(node, scale));
+                window.paint_path(path, self.fill(node, scale, cx));
             }
             self.outline(node, bounds, 0.45, self.gap, window);
         }
@@ -224,19 +224,19 @@ impl Slices {
         }
     }
 
-    fn fill(&self, node: &LayoutNode, scale: Pixels) -> Background {
+    fn fill(&self, node: &LayoutNode, scale: Pixels, cx: &App) -> Background {
         if node.pending {
             let unit = f32::from(scale);
-            return pattern_slash(rgb(theme::PENDING).opacity(0.7), unit * 0.5, unit * 1.6);
+            return pattern_slash(rgb(theme::GREY).opacity(0.7), unit * 0.5, unit * 1.6);
         }
         let color = match (node.kind, node.hue) {
             (SliceKind::Folder, hue) => folder_color(hue.unwrap_or(0), node.depth),
-            (SliceKind::Files, _) => rgb(theme::FILES).into(),
-            (SliceKind::Other, _) => rgb(theme::OTHER).into(),
-            (SliceKind::Free, _) => rgb(theme::FREE).into(),
+            (SliceKind::Files, _) => rgb(theme::palette(cx).files).into(),
+            (SliceKind::Other, _) => rgb(theme::palette(cx).other).into(),
+            (SliceKind::Free, _) => rgb(theme::palette(cx).free).into(),
         };
         if self.hovered.as_ref() == Some(&node.id) {
-            return theme::hovered(color).into();
+            return theme::hovered(color, cx).into();
         }
         color.into()
     }

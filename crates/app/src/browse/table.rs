@@ -11,21 +11,19 @@ use gpui_kit::{
     App, Context, Div, FontWeight, Pixels, SharedString, Stateful, Window, div, prelude::*, px,
     rgb, white,
 };
-use jiff::tz::TimeZone;
 use storage_saver_core::scan::ChildEntry;
 
-use super::entries::{RowInfo, Sort, SortKey, compare, format_date, openable, size_text};
+use super::entries::{RowInfo, Sort, SortKey, compare, date_text, openable, size_text};
 use super::view::ROW_HEIGHT;
 use crate::icons::AppIcon;
 use crate::paths::Os;
+use crate::theme::{FOLDER_ICON, palette};
 
 /// Room for "1023 bytes", the longest size.
 const SIZE_WIDTH: Pixels = px(96.0);
 /// Room for a day, and for a day with its time.
 const DAY_WIDTH: Pixels = px(116.0);
-const TIME_WIDTH: Pixels = px(174.0);
-const FOLDER_ICON: u32 = 0x4c9df2;
-const FILE_ICON: u32 = 0x98989d;
+const TIME_WIDTH: Pixels = px(190.0);
 
 pub struct EntryTable {
     /// As the scan listed them, with `info` alongside.
@@ -107,7 +105,7 @@ impl EntryTable {
             SortKey::Name => entry.name.clone().into(),
             SortKey::Modified => {
                 let with_time = column_width(column, self.width) >= TIME_WIDTH;
-                format_date(entry.modified, with_time, TimeZone::system()).into()
+                date_text(entry.modified, with_time).into()
             }
             SortKey::Size => size_text(entry).into(),
             SortKey::Kind => self.info(row).kind.clone(),
@@ -272,7 +270,7 @@ impl TableDelegate for EntryTable {
                 let (icon, color) = if entry.is_some_and(|entry| entry.is_dir) {
                     (AppIcon::Folder, FOLDER_ICON)
                 } else {
-                    (AppIcon::File, FILE_ICON)
+                    (AppIcon::File, palette(cx).file_icon)
                 };
                 let color = if selected { white() } else { rgb(color).into() };
                 cell.gap(px(7.0))

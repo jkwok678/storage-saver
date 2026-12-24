@@ -6,6 +6,7 @@ use gpui_kit::{AppContext as _, Context, IntoElement, Styled as _, Task, div, px
 use storage_saver_core::ai::AiProviderStatus;
 
 use crate::backend::Backend;
+use crate::theme::GREY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProviderId {
@@ -192,7 +193,7 @@ impl AiProviders {
         } else if self.installed(id) || self.checking() {
             0xff9500
         } else {
-            0x8e8e93
+            GREY
         };
         div()
             .flex_none()

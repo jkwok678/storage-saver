@@ -16,6 +16,7 @@ use storage_saver_core::scan::LargestFile;
 use super::scan::LargestScan;
 use crate::format::format_bytes;
 use crate::icons::AppIcon;
+use crate::locale;
 use crate::paths::Os;
 use crate::state::{AppEvent, AppState};
 
@@ -148,7 +149,7 @@ impl LargestFilesView {
         if let Some(error) = self.reveal_error.as_ref().or(scan.error.as_ref()) {
             return (true, error.clone());
         }
-        let scanned = grouped(scan.scanned);
+        let scanned = locale::count(scan.scanned);
         let status = if scan.scanning() {
             let target = Os::current().scan_target(&scan.root);
             format!("Scanning {target} · {scanned} files read")
@@ -421,17 +422,4 @@ impl Render for LargestFilesView {
                     ),
             )
     }
-}
-
-/// `1500` as `1,500`.
-pub(super) fn grouped(count: u64) -> String {
-    let digits = count.to_string();
-    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
 }

@@ -1,0 +1,15 @@
+[package]
+name = "storage-saver-gpui"
+version = "0.1.0"
+description = "Native Storage Saver UI, built with GPUI. Replaces src-tauri once it covers every view."
+edition = "2024"
+publish = false
+
+[dependencies]
+storage-saver-core = { path = "../core" }
+async-channel = "2"
+# Brings the matching GPUI, which is pre-1.0 and breaks its API between releases.
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["test-support"] }

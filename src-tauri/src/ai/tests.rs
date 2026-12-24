@@ -5,7 +5,7 @@ use super::cli::merge_path;
 use super::prompt::{age, build_system_instructions};
 use super::provider::{cursor_status, extract_json_object, is_model_id, parse_cursor_models};
 use super::recommend::{RawRecommendation, extract_recommendations, resolve_recommendations};
-use super::safety::{claude_settings, matches_safe_rule};
+use super::safety::{claude_settings, cursor_config, matches_safe_rule};
 use super::stream::{JsonStream, visible_streaming_prefix};
 use super::types::AiModel;
 use crate::platform::ADVISOR_RULES;
@@ -482,6 +482,15 @@ fn only_known_windows_caches_count_as_safe() {
     assert!(safe(".cargo\\registry"));
     assert!(!safe("AppData\\Local\\Temp"));
     assert!(!safe("Documents\\taxes.pdf"));
+}
+
+#[test]
+fn cursor_may_not_read_credentials_or_call_mcp_tools() {
+    let config: serde_json::Value = serde_json::from_str(&cursor_config("/Users/me")).unwrap();
+    let deny = config["permissions"]["deny"].as_array().unwrap();
+    for rule in ["Read(/Users/me/.ssh/**)", "Read(**/.env)", "Mcp(*:*)"] {
+        assert!(deny.iter().any(|denied| denied == rule), "{rule}");
+    }
 }
 
 #[test]

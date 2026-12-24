@@ -91,6 +91,7 @@ pub(super) fn claude_invocation(
 pub(super) fn cursor_invocation(
     prompt_via_stdin: bool,
     combined: &str,
+    workspace: &Path,
     home_dir: &str,
     work_dir: &str,
     model: Option<&str>,
@@ -103,13 +104,13 @@ pub(super) fn cursor_invocation(
         "--mode",
         "ask",
         "--trust",
-        "--workspace",
-        work_dir,
     ]
     .map(OsString::from)
     .into();
+    args.extend(["--workspace".into(), workspace.into()]);
+    args.extend(["--add-dir".into(), home_dir.into()]);
     if !platform::paths_equal(Path::new(work_dir), Path::new(home_dir)) {
-        args.extend(["--add-dir".into(), home_dir.into()]);
+        args.extend(["--add-dir".into(), work_dir.into()]);
     }
     if let Some(model) = model {
         args.extend(["--model".into(), model.into()]);
@@ -134,6 +135,55 @@ pub(super) fn feed_stdin(stdin: ChildStdin, text: String) {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn temp_path(kind: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    std::env::temp_dir().join(format!(
+        "storage-saver-{kind}-{}-{}-{nanos}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Folders of its own for one Cursor run, removed when dropped. The user's config would bring in
+/// their permissions, and a workspace in their folders would bring in rules found there.
+pub(super) struct CursorHome {
+    root: PathBuf,
+}
+
+impl CursorHome {
+    pub(super) fn create(config: &str) -> std::io::Result<Self> {
+        let root = temp_path("cursor");
+        // Fails if the folder exists, so nobody else can have prepared it.
+        fs::create_dir(&root)?;
+        let home = Self { root };
+        for dir in [home.config_dir(), home.data_dir(), home.workspace()] {
+            fs::create_dir(dir)?;
+        }
+        fs::write(home.config_dir().join("cli-config.json"), config)?;
+        Ok(home)
+    }
+
+    pub(super) fn config_dir(&self) -> PathBuf {
+        self.root.join("config")
+    }
+
+    pub(super) fn data_dir(&self) -> PathBuf {
+        self.root.join("data")
+    }
+
+    pub(super) fn workspace(&self) -> PathBuf {
+        self.root.join("workspace")
+    }
+}
+
+impl Drop for CursorHome {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
 /// A temp file holding the system prompt, removed when dropped.
 pub(super) struct TempPromptFile {
     path: PathBuf,
@@ -141,15 +191,7 @@ pub(super) struct TempPromptFile {
 
 impl TempPromptFile {
     pub(super) fn create(contents: &str) -> std::io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        let name = format!(
-            "storage-saver-prompt-{}-{}-{nanos}.txt",
-            std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = std::env::temp_dir().join(name);
+        let path = temp_path("prompt").with_extension("txt");
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -289,6 +331,16 @@ mod tests {
     }
 
     #[test]
+    fn cursor_home_holds_the_config_and_is_removed_on_drop() {
+        let home = CursorHome::create("{}").unwrap();
+        let config = home.config_dir().join("cli-config.json");
+        assert_eq!(fs::read_to_string(&config).unwrap(), "{}");
+        assert!(home.workspace().is_dir() && home.data_dir().is_dir());
+        drop(home);
+        assert!(!config.exists());
+    }
+
+    #[test]
     fn temp_prompt_files_get_distinct_paths() {
         let a = TempPromptFile::create("a").unwrap();
         let b = TempPromptFile::create("b").unwrap();
@@ -300,6 +352,7 @@ mod tests {
         let inv = cursor_invocation(
             false,
             "SYS\n\n---\n\nquestion",
+            Path::new("/tmp/empty"),
             "/Users/me",
             "/Users/me/work",
             Some("auto"),
@@ -316,9 +369,11 @@ mod tests {
                 "ask",
                 "--trust",
                 "--workspace",
-                "/Users/me/work",
+                "/tmp/empty",
                 "--add-dir",
                 "/Users/me",
+                "--add-dir",
+                "/Users/me/work",
                 "--model",
                 "auto",
                 "--",
@@ -329,7 +384,7 @@ mod tests {
 
     #[test]
     fn cursor_argv_mode_skips_repeated_work_dir_and_unset_model() {
-        let inv = cursor_invocation(false, "combined", "/h", "/h", None);
+        let inv = cursor_invocation(false, "combined", Path::new("/tmp/empty"), "/h", "/h", None);
         assert_eq!(
             strings(&inv.args),
             [
@@ -341,6 +396,8 @@ mod tests {
                 "ask",
                 "--trust",
                 "--workspace",
+                "/tmp/empty",
+                "--add-dir",
                 "/h",
                 "--",
                 "combined",
@@ -355,6 +412,7 @@ mod tests {
         let inv = cursor_invocation(
             true,
             &big,
+            Path::new("C:\\Temp\\empty"),
             "C:\\Users\\me",
             "C:\\Users\\me\\work",
             Some("gpt-5"),
@@ -395,8 +453,21 @@ mod tests {
             1
         );
 
-        let cursor = cursor_invocation(true, "combined", "C:\\Users\\Me", "c:\\users\\me", None);
+        let cursor = cursor_invocation(
+            true,
+            "combined",
+            Path::new("C:\\Temp\\empty"),
+            "C:\\Users\\Me",
+            "c:\\users\\me",
+            None,
+        );
         let cursor_args = strings(&cursor.args);
-        assert!(!cursor_args.contains(&"--add-dir"));
+        assert_eq!(
+            cursor_args
+                .iter()
+                .filter(|&&arg| arg == "--add-dir")
+                .count(),
+            1
+        );
     }
 }

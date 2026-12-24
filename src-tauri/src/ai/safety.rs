@@ -68,11 +68,47 @@ fn is_container_cache(rel: &Path) -> bool {
     parts.next().is_some() && parts.as_path().starts_with("data/library/caches")
 }
 
-/// Settings for the Claude CLI that keep its file tools away from keys and personal data.
-pub(super) fn claude_settings() -> String {
-    let mut deny: Vec<String> = credential_paths()
+/// Everything under home the advisor's file tools must stay out of.
+fn unreadable_paths() -> impl Iterator<Item = &'static str> {
+    credential_paths()
         .chain(PRIVATE_PATHS.iter().copied())
         .chain(HISTORIES.iter().copied())
+}
+
+/// Config for the Cursor CLI with the same limits. It has no switch to leave out MCP servers, so
+/// their tools are refused instead, along with anything that writes, runs, or goes online.
+pub(super) fn cursor_config(home: &str) -> String {
+    let home = home.replace('\\', "/");
+    let mut deny: Vec<String> = unreadable_paths()
+        .flat_map(|rel| {
+            [
+                format!("Read({home}/{rel})"),
+                format!("Read({home}/{rel}/**)"),
+            ]
+        })
+        .collect();
+    deny.extend(
+        [
+            "Read(**/.env)",
+            "Read(**/.env.*)",
+            "Mcp(*:*)",
+            "Shell(*)",
+            "Write(**)",
+            "WebFetch(*)",
+        ]
+        .map(String::from),
+    );
+    serde_json::json!({
+        "version": 1,
+        "editor": { "vimMode": false },
+        "permissions": { "allow": [], "deny": deny },
+    })
+    .to_string()
+}
+
+/// Settings for the Claude CLI that keep its file tools away from keys and personal data.
+pub(super) fn claude_settings() -> String {
+    let mut deny: Vec<String> = unreadable_paths()
         // `~/` is the home folder on every system.
         .flat_map(|rel| [format!("Read(~/{rel})"), format!("Read(~/{rel}/**)")])
         .collect();

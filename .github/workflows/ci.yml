@@ -12,237 +12,65 @@ concurrency:
 env:
   CARGO_PACKAGER_VERSION: 0.11.8
 
+# `rustup toolchain install` reads the version and components from rust-toolchain.toml.
 jobs:
-  typecheck:
-    name: tsc
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-web
-      - run: pnpm typecheck
-
-  biome:
-    name: Biome
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-web
-      - run: pnpm exec biome ci .
-
-  test:
-    name: Vitest
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-web
-      - run: pnpm test:coverage
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage/coverage-final.json
-
-  fallow-dead-code:
-    name: Fallow dead code
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-web
-      - run: pnpm exec fallow dead-code --fail-on-issues
-
-  fallow-dupes:
-    name: Fallow duplication
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-web
-      - run: pnpm exec fallow dupes
-
-  fallow-health:
-    name: Fallow health
-    # Uses the Vitest coverage report for exact CRAP scores.
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # Hotspot analysis reads git history.
-          fetch-depth: 0
-      - uses: ./.github/actions/setup-web
-      - uses: actions/download-artifact@v4
-        with:
-          name: coverage
-          path: coverage
-      - run: pnpm exec fallow health --coverage coverage/coverage-final.json
-
-  rust-fmt:
+  fmt:
     name: cargo fmt
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - run: rustup toolchain install
       - run: cargo fmt --all --check
 
-  # The backend has a macOS and a Windows implementation, so clippy and tests run on both.
-  rust-clippy:
-    name: cargo clippy (${{ matrix.os }})
+  # The code has a macOS and a Windows implementation, so both are checked.
+  check:
+    name: clippy and test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: clippy-${{ matrix.os }}
-      # tauri::generate_context! requires frontendDist to exist at compile time.
-      - run: mkdir -p dist
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-
-  rust-test:
-    name: cargo test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: test-${{ matrix.os }}
-      - run: mkdir -p dist
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Also after a clippy failure, so that one run reports everything.
+      - run: cargo test --workspace --locked
+        if: ${{ !cancelled() }}
 
   build:
-    name: Tauri build
-    needs:
-      - typecheck
-      - biome
-      - test
-      - fallow-dead-code
-      - fallow-dupes
-      - fallow-health
-      - rust-fmt
-      - rust-clippy
-      - rust-test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-web
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: build
-      # Unsigned .app + .dmg; beforeBuildCommand runs the frontend build.
-      - run: pnpm tauri build --ci --bundles app,dmg
-      # Only the .dmg: artifact uploads drop file permissions, which breaks a bare .app.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: storage-saver-macos
-          path: target/release/bundle/dmg/*.dmg
-          if-no-files-found: error
-
-  build-windows:
-    name: Tauri build (Windows)
-    needs:
-      - typecheck
-      - biome
-      - test
-      - fallow-dead-code
-      - fallow-dupes
-      - fallow-health
-      - rust-fmt
-      - rust-clippy
-      - rust-test
-    runs-on: windows-latest
+    name: Build (${{ matrix.name }})
+    needs: [fmt, check]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ad-hoc signed .app + .dmg. Only the .dmg is uploaded: artifacts drop file
+          # permissions, which breaks a bare .app.
+          - name: macOS
+            os: macos-latest
+            formats: app,dmg
+            package: "*.dmg"
+          # Unsigned per-user installer.
+          - name: Windows
+            os: windows-latest
+            formats: nsis
+            package: "*-setup.exe"
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-web
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: build-windows
-      # Unsigned per-user NSIS installer; beforeBuildCommand runs the frontend build.
-      - run: pnpm tauri build --ci --bundles nsis
-      - uses: actions/upload-artifact@v4
-        with:
-          name: storage-saver-windows
-          path: target/release/bundle/nsis/*-setup.exe
-          if-no-files-found: error
-
-  build-native:
-    name: Native build
-    needs:
-      - typecheck
-      - biome
-      - test
-      - fallow-dead-code
-      - fallow-dupes
-      - fallow-health
-      - rust-fmt
-      - rust-clippy
-      - rust-test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: build-native
       - run: cargo install --locked --version "$CARGO_PACKAGER_VERSION" cargo-packager
       - run: cargo build --release --locked -p storage-saver-gpui
-      # Ad-hoc signed .app + .dmg, set up in crates/app/Cargo.toml.
-      - run: cargo packager --release -p storage-saver-gpui --formats app,dmg
+      # Set up in crates/app/Cargo.toml.
+      - run: cargo packager --release -p storage-saver-gpui --formats ${{ matrix.formats }}
       - uses: actions/upload-artifact@v4
         with:
-          name: storage-saver-native-macos
-          path: target/release/native/*.dmg
-          if-no-files-found: error
-
-  build-native-windows:
-    name: Native build (Windows)
-    needs:
-      - typecheck
-      - biome
-      - test
-      - fallow-dead-code
-      - fallow-dupes
-      - fallow-health
-      - rust-fmt
-      - rust-clippy
-      - rust-test
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: build-native-windows
-      - run: cargo install --locked --version "$CARGO_PACKAGER_VERSION" cargo-packager
-      - run: cargo build --release --locked -p storage-saver-gpui
-      # Unsigned per-user NSIS installer, set up in crates/app/Cargo.toml.
-      - run: cargo packager --release -p storage-saver-gpui --formats nsis
-      - uses: actions/upload-artifact@v4
-        with:
-          name: storage-saver-native-windows
-          path: target/release/native/*-setup.exe
+          name: storage-saver-${{ matrix.name }}
+          path: target/release/native/${{ matrix.package }}
           if-no-files-found: error

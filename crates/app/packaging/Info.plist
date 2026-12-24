@@ -9,7 +9,7 @@
 	<true/>
 	<key>NSRemovableVolumesUsageDescription</key>
 	<string>Storage Saver reads external drives you open to show what takes up space on them.</string>
-	<!-- Never forced to light. macOS has no key for "always dark": the app asks for that when it starts. -->
+	<!-- Never forced to light: the app follows the system. -->
 	<key>NSRequiresAquaSystemAppearance</key>
 	<false/>
 </dict>

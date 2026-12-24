@@ -1,9 +1,6 @@
 //! Provider status, chat turns, and advisor events sent to the UI.
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct AiProviderStatus {
     pub id: String,
     pub name: String,
@@ -13,14 +10,13 @@ pub struct AiProviderStatus {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AiModel {
     pub id: String,
     pub label: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct ChatTurn {
     pub role: String,
     pub content: String,
@@ -38,8 +34,7 @@ pub struct AiQuery {
     pub effort: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct AiRecommendation {
     pub path: String,
     pub name: String,
@@ -50,8 +45,7 @@ pub struct AiRecommendation {
     pub exists: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+#[derive(Clone, Debug)]
 pub enum AiQueryEvent {
     Status {
         message: String,

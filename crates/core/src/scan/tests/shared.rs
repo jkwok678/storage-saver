@@ -143,60 +143,6 @@ fn largest_files_rank_by_size_and_skip_hard_links() {
 }
 
 #[test]
-fn largest_event_serializes_for_the_frontend() {
-    let event = LargestEvent::Batch {
-        files: vec![LargestFile {
-            name: "movie.mov".into(),
-            path: "/Users/me/movie.mov".into(),
-            bytes: 123,
-        }],
-        scanned: 12,
-    };
-    let json = serde_json::to_value(&event).unwrap();
-    assert_eq!(json["event"], "batch");
-    assert_eq!(json["data"]["scanned"], 12);
-    assert_eq!(json["data"]["files"][0]["name"], "movie.mov");
-    assert_eq!(json["data"]["files"][0]["bytes"], 123);
-
-    let done = serde_json::to_value(LargestEvent::Done { scanned: 12 }).unwrap();
-    assert_eq!(done["event"], "done");
-    assert_eq!(done["data"]["scanned"], 12);
-}
-
-#[test]
-fn sized_event_serializes_for_the_frontend() {
-    let event = ScanEvent::Sized {
-        path: "/Users".into(),
-        bytes: 10,
-        error: None,
-    };
-    let json = serde_json::to_value(&event).unwrap();
-    assert_eq!(json["event"], "sized");
-    assert_eq!(json["data"]["bytes"], 10);
-    assert!(json["data"]["error"].is_null());
-
-    let started = ScanEvent::Started {
-        entries: vec![ChildEntry {
-            name: "Users".into(),
-            path: "/Users".into(),
-            is_dir: true,
-            bytes: None,
-            modified: Some(1_700_000_000),
-            error: None,
-        }],
-    };
-    let json = serde_json::to_value(&started).unwrap();
-    assert_eq!(json["event"], "started");
-    assert_eq!(json["data"]["entries"][0]["isDir"], true);
-    assert_eq!(json["data"]["entries"][0]["modified"], 1_700_000_000u64);
-    assert!(json["data"]["entries"][0]["bytes"].is_null());
-    assert_eq!(
-        serde_json::to_value(ScanEvent::Done).unwrap()["event"],
-        "done"
-    );
-}
-
-#[test]
 fn trash_moves_items_with_collision_suffix_and_updates_stored_totals() {
     let root = TempDir::new();
     let trash = TempDir::new();
@@ -343,7 +289,7 @@ fn stored_slots_are_per_volume() {
 }
 
 #[test]
-fn volume_listing_serializes_for_the_frontend() {
+fn volumes_are_listed_as_folders_with_their_used_space() {
     let volume = Volume {
         path: PathBuf::from("/disk"),
         label: "Data Disk".into(),
@@ -351,13 +297,13 @@ fn volume_listing_serializes_for_the_frontend() {
         available: 400,
         error: None,
     };
-    let json = serde_json::to_value(volume_entry(&volume)).unwrap();
-    assert_eq!(json["name"], "Data Disk");
-    assert_eq!(json["path"], "/disk");
-    assert_eq!(json["isDir"], true);
-    assert_eq!(json["bytes"], 600);
-    assert!(json["modified"].is_null());
-    assert!(json["error"].is_null());
+    let entry = volume_entry(&volume);
+    assert_eq!(entry.name, "Data Disk");
+    assert_eq!(entry.path, "/disk");
+    assert!(entry.is_dir);
+    assert_eq!(entry.bytes, Some(600));
+    assert_eq!(entry.modified, None);
+    assert_eq!(entry.error, None);
 
     let broken = Volume {
         error: Some("Not ready".into()),
@@ -365,9 +311,9 @@ fn volume_listing_serializes_for_the_frontend() {
         available: 0,
         ..volume
     };
-    let json = serde_json::to_value(volume_entry(&broken)).unwrap();
-    assert_eq!(json["bytes"], 0);
-    assert_eq!(json["error"], "Not ready");
+    let entry = volume_entry(&broken);
+    assert_eq!(entry.bytes, Some(0));
+    assert_eq!(entry.error.as_deref(), Some("Not ready"));
 }
 
 #[test]

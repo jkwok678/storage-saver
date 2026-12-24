@@ -1,4 +1,4 @@
-//! Reads what the panel remembered in the Tauri app, which kept it in its web view's local storage.
+//! Reads what the panel remembered in the earlier Tauri app, which kept it in its web view's local storage.
 
 use super::prefs::{ModelPick, Saved};
 use super::providers::ProviderId;

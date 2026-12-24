@@ -26,6 +26,7 @@ pub struct FakeBackend {
     pub answer: Vec<AiQueryEvent>,
     /// Folders scanned, and whether each was a refresh.
     pub scans: Mutex<Vec<(String, bool)>>,
+    pub scan_stops: AtomicUsize,
     pub largest_scans: Mutex<Vec<String>>,
     pub largest_stops: AtomicUsize,
     pub trashed: Mutex<Vec<String>>,
@@ -88,6 +89,10 @@ impl Backend for FakeBackend {
         }
         on_event(ScanEvent::Done);
         Ok(())
+    }
+
+    fn stop_scan(&self) {
+        self.scan_stops.fetch_add(1, Ordering::Relaxed);
     }
 
     fn scan_largest_files(

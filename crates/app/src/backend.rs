@@ -9,7 +9,7 @@ pub trait Backend: Send + Sync {
     fn disk_summary(&self, volume: &str) -> Result<DiskSummary, String>;
 
     /// Lists `path`, then measures its folders. A new scan cancels the one before it, and so does
-    /// `on_event` returning false.
+    /// `on_event` returning false. Use `folder_scan::FolderScan`, which also stops it in between.
     fn scan_directory(
         &self,
         path: &str,
@@ -17,7 +17,9 @@ pub trait Backend: Send + Sync {
         on_event: &mut dyn FnMut(ScanEvent) -> bool,
     ) -> Result<(), String>;
 
-    /// `on_event` returning false stops the scan.
+    fn stop_scan(&self);
+
+    /// `on_event` returning false ends the reports, but not the walk: call `stop_largest_scan`.
     fn scan_largest_files(
         &self,
         root: &str,
@@ -56,6 +58,10 @@ impl Backend for CoreBackend {
         on_event: &mut dyn FnMut(ScanEvent) -> bool,
     ) -> Result<(), String> {
         scan::scan_directory(path, refresh, on_event)
+    }
+
+    fn stop_scan(&self) {
+        scan::stop_scan();
     }
 
     fn scan_largest_files(

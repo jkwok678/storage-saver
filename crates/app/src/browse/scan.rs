@@ -2,25 +2,26 @@
 
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Context, Task};
+use gpui_kit::{Context, Task};
 use storage_saver_core::scan::ScanEvent;
 
 use super::entries::SortKey;
 use super::view::BrowseView;
+use crate::folder_scan::FolderScan;
 
 /// How long to gather sizes before showing them, and sorting again if they decide the order.
 pub const BATCH: Duration = Duration::from_millis(100);
 
-pub struct FolderScan {
+pub struct Progress {
     pub running: bool,
     /// The rows are from this scan, not from the one before it.
     pub listed: bool,
     pub error: Option<String>,
-    /// Dropping it closes the event channel, which stops the walk behind it.
+    /// Dropping it stops the walk behind it.
     task: Task<()>,
 }
 
-impl FolderScan {
+impl Progress {
     pub fn idle() -> Self {
         Self {
             running: false,
@@ -37,19 +38,14 @@ impl BrowseView {
     pub(super) fn load(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let (backend, path) = (state.backend(), state.path().to_string());
-        self.scan = FolderScan {
+        self.scan = Progress {
             running: true,
-            ..FolderScan::idle()
+            ..Progress::idle()
         };
         self.show_message(cx);
         self.scan.task = cx.spawn(async move |this, cx| {
-            let (tx, rx) = async_channel::unbounded();
-            let walk = cx.background_spawn(async move {
-                backend.scan_directory(&path, refresh, &mut |event| tx.try_send(event).is_ok())
-            });
-            while let Ok(event) = rx.recv().await {
-                let mut events = vec![event];
-                events.extend(std::iter::from_fn(|| rx.try_recv().ok()));
+            let scan = FolderScan::start(backend, path, refresh, cx);
+            while let Some(events) = scan.next().await {
                 let measuring = matches!(events.last(), Some(ScanEvent::Sized { .. }));
                 if this.update(cx, |this, cx| this.apply(events, cx)).is_err() {
                     return;
@@ -58,7 +54,7 @@ impl BrowseView {
                     cx.background_executor().timer(BATCH).await;
                 }
             }
-            let result = walk.await;
+            let result = scan.finish().await;
             this.update(cx, |this, cx| {
                 this.scan.running = false;
                 this.scan.error = result.err();

@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::entries::openable;
-use super::scan::FolderScan;
+use super::scan::Progress;
 use super::table::EntryTable;
 use crate::crumbs::{breadcrumbs, location_bar};
 use crate::format::{format_bytes, scan_status};
@@ -23,7 +23,7 @@ pub(super) const ROW_HEIGHT: Pixels = px(28.0);
 pub struct BrowseView {
     pub(super) state: Entity<AppState>,
     pub(super) table: Entity<TableState<EntryTable>>,
-    pub(super) scan: FolderScan,
+    pub(super) scan: Progress,
     _subscriptions: [Subscription; 4],
 }
 
@@ -59,7 +59,7 @@ impl BrowseView {
         let mut this = Self {
             state,
             table,
-            scan: FolderScan::idle(),
+            scan: Progress::idle(),
             _subscriptions: subscriptions,
         };
         this.load(false, cx);

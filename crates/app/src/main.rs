@@ -6,6 +6,7 @@ mod backend;
 mod browse;
 mod crumbs;
 mod diskmap;
+mod folder_scan;
 mod format;
 mod icons;
 mod largest;

@@ -18,6 +18,7 @@ mod state;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod updates;
 
 use std::sync::Arc;
 
@@ -29,6 +30,7 @@ use gpui_kit::{
 use backend::CoreBackend;
 use shell::Shell;
 use state::AppState;
+use updates::{GitHubReleases, Updates};
 
 actions!(storage_saver, [OpenSettings, Quit]);
 
@@ -67,7 +69,9 @@ fn main() {
                 cx,
                 |window, cx| {
                     let state = cx.new(|cx| AppState::new(Arc::new(CoreBackend), path, cx));
-                    cx.new(|cx| Shell::new(state, window, cx))
+                    let source = Arc::new(GitHubReleases::default());
+                    let updates = cx.new(|cx| Updates::new(source, state.clone(), cx));
+                    cx.new(|cx| Shell::new(state, updates, window, cx))
                 },
             )
             .detach_and_log_err(cx);

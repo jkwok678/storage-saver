@@ -44,6 +44,39 @@ The packages are written to `target/release/native`. On macOS, `CI=true` skips t
 arranges the `.dmg` window. The `.app` needs macOS 12 or later and is only signed ad hoc, and the
 Windows installer is unsigned and per user, so both systems warn when a downloaded copy is first opened.
 
+## Updates
+
+An installed release looks for a newer one when it starts, unless that is turned off in Settings, and
+installs it when the user asks. It reads `latest.json` from the latest GitHub release and only accepts
+downloads signed with the project's update key. Other builds have no key and never update themselves.
+
+Releases are for macOS on Apple silicon and Windows x64.
+
+### Once, before the first release
+
+Make the update key, with a password:
+
+```sh
+cargo packager signer generate --path ~/storage-saver-update-key
+cp ~/storage-saver-update-key.pub crates/app/packaging/update-key.pub   # commit this one
+gh secret set UPDATE_PRIVATE_KEY < ~/storage-saver-update-key
+gh secret set UPDATE_PRIVATE_KEY_PASSWORD
+```
+
+Keep the private key and its password somewhere safe, and out of the repository. Without them,
+installed copies can never be updated again.
+
+To sign and notarize the macOS app, also set the secrets `APPLE_SIGNING_IDENTITY`, `APPLE_CERTIFICATE`
+(the `.p12` in Base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD` (an app-specific
+password) and `APPLE_TEAM_ID`.
+
+### Each release
+
+1. Raise the version in `crates/app/Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge that.
+2. Tag it: `git tag v0.2.0 && git push origin v0.2.0`.
+3. `.github/workflows/release.yml` tests, builds and signs it, and makes a draft release.
+4. Try the packages from the draft, edit its notes, and publish it. Installed copies now find it.
+
 ## Code quality
 
 CI (`.github/workflows/ci.yml`) runs these on macOS and Windows, then builds the packages:

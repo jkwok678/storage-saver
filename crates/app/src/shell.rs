@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::OpenSettings;
-use crate::ai::{AiAdvisorPanel, AiPanelEvent, AiProviders};
+use crate::ai::{AiAdvisorPanel, AiPanelEvent, AiProviders, style};
 use crate::browse::BrowseView;
 use crate::diskmap::DiskMapView;
 use crate::format::format_bytes;
@@ -19,6 +19,7 @@ use crate::paths::Os;
 use crate::settings::SettingsView;
 use crate::state::AppState;
 use crate::theme;
+use crate::updates::Updates;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -56,6 +57,7 @@ impl Content {
 pub struct Shell {
     state: Entity<AppState>,
     providers: Entity<AiProviders>,
+    updates: Entity<Updates>,
     view: View,
     content: Content,
     /// Built the first time it is opened, then kept with its conversation.
@@ -63,11 +65,17 @@ pub struct Shell {
     ai_open: bool,
     focus: FocusHandle,
     _state_changed: Subscription,
+    _updates_changed: Subscription,
     ai_events: Option<Subscription>,
 }
 
 impl Shell {
-    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        state: Entity<AppState>,
+        updates: Entity<Updates>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         // Keyboard input goes nowhere until something has focus.
         focus.focus(window, cx);
@@ -82,8 +90,10 @@ impl Shell {
             ai_open: false,
             focus,
             _state_changed: cx.observe(&state, |_, _, cx| cx.notify()),
+            _updates_changed: cx.observe(&updates, |_, _, cx| cx.notify()),
             ai_events: None,
             state,
+            updates,
         }
     }
 
@@ -100,8 +110,8 @@ impl Shell {
                 Content::LargestFiles(cx.new(|cx| LargestFilesView::new(state, window, cx)))
             }
             View::Settings => {
-                let providers = self.providers.clone();
-                Content::Settings(cx.new(|cx| SettingsView::new(providers, window, cx)))
+                let (providers, updates) = (self.providers.clone(), self.updates.clone());
+                Content::Settings(cx.new(|cx| SettingsView::new(providers, updates, window, cx)))
             }
         };
         cx.notify();
@@ -142,6 +152,8 @@ impl Shell {
         });
         let toggle_on = rgb(theme::palette(cx).toggle_on);
         let in_settings = self.view == View::Settings;
+        // Settings shows the update itself.
+        let update = self.updates.read(cx).status().version().is_some() && !in_settings;
         div()
             .flex()
             .flex_wrap()
@@ -174,6 +186,14 @@ impl Shell {
                             .bg(cx.theme().muted)
                             .children(tabs),
                     )
+                    .when(update, |this| {
+                        let button = Button::new("update").small().label("Update available");
+                        this.child(style::primary(button, cx).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.show(View::Settings, window, cx)
+                            }),
+                        ))
+                    })
                     .child(
                         Button::new("ai")
                             .ghost()
@@ -320,14 +340,24 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use storage_saver_core::scan::DiskSummary;
 
     use super::*;
     use crate::test_support::{FakeBackend, open_view};
+    use crate::updates::tests::FakeUpdates;
 
     fn open(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        open_with(FakeUpdates::default(), cx)
+    }
+
+    fn open_with(
+        updates: FakeUpdates,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Shell>, &mut VisualTestContext) {
         let backend = FakeBackend {
             summary: Some(DiskSummary {
                 total: 1000,
@@ -337,7 +367,8 @@ mod tests {
             ..Default::default()
         };
         open_view(backend, "/", cx, |state, window, cx| {
-            Shell::new(state, window, cx)
+            let updates = cx.new(|cx| Updates::new(Arc::new(updates), state.clone(), cx));
+            Shell::new(state, updates, window, cx)
         })
     }
 
@@ -385,6 +416,21 @@ mod tests {
         let (shell, cx) = open(cx);
         press(crate::SETTINGS_KEY, cx);
         assert_eq!(view(&shell, cx), View::Settings);
+    }
+
+    #[gpui_kit::test]
+    fn an_update_leads_to_settings(cx: &mut TestAppContext) {
+        let (shell, cx) = open_with(FakeUpdates::offering("9.0.0"), cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("update", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(view(&shell, cx), View::Settings);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("update").is_none());
+        });
     }
 
     #[gpui_kit::test]

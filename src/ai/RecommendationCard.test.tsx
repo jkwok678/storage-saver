@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { useWindowsUserAgent } from "../shared/testPlatform";
 import type { AiRecommendation, TrashOutcome } from "./aiTypes";
 import { RecommendationCard } from "./RecommendationCard";
 import type { TrashState } from "./useTrash";
@@ -98,5 +99,105 @@ describe("RecommendationCard", () => {
     );
     expect(screen.getByText("Moved to Trash")).toBeTruthy();
     expect(screen.queryByText(/Put Back/)).toBeNull();
+  });
+});
+
+describe("RecommendationCard on Windows", () => {
+  useWindowsUserAgent();
+
+  const winRec: AiRecommendation = {
+    path: "C:\\Users\\Me\\AppData\\Local\\Temp",
+    name: "Temp",
+    isDir: true,
+    bytes: 4096,
+    safety: "safe",
+    reason: "Temporary files",
+    exists: true,
+  };
+
+  it("uses File Explorer and Recycle Bin wording", () => {
+    const trash = trashState();
+    const { unmount } = render(<RecommendationCard rec={winRec} messageId="a-1" trash={trash} />);
+    expect(screen.getByRole("button", { name: "Show in File Explorer" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Move to Recycle Bin" }).title).toBe(
+      "Move this file or folder to the Recycle Bin",
+    );
+    unmount();
+
+    render(
+      <RecommendationCard
+        rec={winRec}
+        messageId="a-1"
+        trash={trashState({ confirmingTrash: `a-1\n${winRec.path}` })}
+      />,
+    );
+    expect(screen.getByText("Move to Recycle Bin?")).toBeTruthy();
+  });
+
+  it("matches trashed outcome, error, and trashing state case-insensitively", () => {
+    const { rerender } = render(
+      <RecommendationCard
+        rec={winRec}
+        messageId="a-1"
+        trash={trashState({
+          confirmingTrash: `a-1\n${winRec.path}`,
+          trashingPath: "c:\\users\\me\\appdata\\local\\temp",
+          trashError: { path: "c:\\users\\me\\appdata\\local\\temp", message: "In use" },
+        })}
+      />,
+    );
+    expect(screen.getByText("In use")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Moving…" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    rerender(
+      <RecommendationCard
+        rec={winRec}
+        messageId="a-1"
+        trash={trashState({
+          trashedPaths: new Map([
+            [
+              "c:\\users\\me\\appdata\\local\\temp",
+              {
+                originalPath: winRec.path,
+                trashPath: "C:\\$Recycle.Bin\\Temp",
+                freedBytes: 4096,
+                putBack: true,
+              },
+            ],
+          ]),
+        })}
+      />,
+    );
+    expect(screen.getByText("Moved to Recycle Bin")).toBeTruthy();
+    expect(
+      screen.getByText("Empty the Recycle Bin to free 4.00 KB. Restore it from the Recycle Bin."),
+    ).toBeTruthy();
+
+    rerender(
+      <RecommendationCard
+        rec={winRec}
+        messageId="a-1"
+        trash={trashState({
+          trashedPaths: new Map([
+            [
+              "c:\\users\\me\\appdata\\local\\temp",
+              {
+                originalPath: winRec.path,
+                trashPath: "C:\\$Recycle.Bin\\Temp",
+                freedBytes: 0,
+                putBack: false,
+              },
+            ],
+          ]),
+        })}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Restoring is unavailable: this item could not be placed in the Recycle Bin with its restore information.",
+      ),
+    ).toBeTruthy();
   });
 });

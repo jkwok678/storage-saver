@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useWindowsUserAgent } from "../shared/testPlatform";
 import { AiAdvisorPanel } from "./AiAdvisorPanel";
 import type { AiProviderStatus, AiProviders } from "./aiProviders";
 import { type AiChat, useAiChat } from "./useAiChat";
@@ -172,5 +173,17 @@ describe("AiAdvisorPanel", () => {
     chatState();
     renderPanel();
     expect(screen.getByText("Open Storage Saver to use the AI Advisor")).toBeTruthy();
+  });
+});
+
+describe("AiAdvisorPanel on Windows", () => {
+  useWindowsUserAgent();
+
+  it("shows Windows starter prompts", () => {
+    const chat = chatState();
+    renderPanel();
+    const winPrompt = "Find developer caches, temp files, and build artifacts";
+    fireEvent.click(screen.getByRole("button", { name: winPrompt }));
+    expect(chat.sendMessage).toHaveBeenCalledWith(winPrompt);
   });
 });

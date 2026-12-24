@@ -47,4 +47,10 @@ describe("renderMarkdown", () => {
       "<p><span>first</span><span><br>second</span></p><p><span>third</span></p><h2>Next</h2>",
     );
   });
+
+  it("handles Windows CRLF line endings cleanly", () => {
+    expect(html("# Title\r\n- item one\r\n- item two\r\n\r\n```\r\ncode line\r\n```")).toBe(
+      "<h2>Title</h2><ul><li>item one</li><li>item two</li></ul><pre><code>code line</code></pre>",
+    );
+  });
 });

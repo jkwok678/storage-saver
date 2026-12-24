@@ -117,7 +117,7 @@ pub(super) fn visible_streaming_prefix(text: &str) -> &str {
     } else {
         // The fence may have arrived only partway, e.g. "```recomm".
         let last_line = text.rfind('\n').map_or(0, |idx| idx + 1);
-        let tail = &text[last_line..];
+        let tail = text[last_line..].trim_end_matches('\r');
         if tail.starts_with("```")
             && ["```recommendations", "```json-recommendations"]
                 .iter()

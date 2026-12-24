@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useWindowsUserAgent } from "../shared/testPlatform";
 import { useTrash } from "./useTrash";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -46,5 +47,25 @@ describe("useTrash", () => {
     act(() => result.current.reveal("/b"));
     expect(revealItemInDir).toHaveBeenCalledWith("/b");
     await waitFor(() => expect(result.current.trashError).toEqual({ path: "/b", message: "Gone" }));
+  });
+
+  describe("on Windows", () => {
+    useWindowsUserAgent();
+
+    it("stores trashedPaths under normalized lowercase path keys", async () => {
+      const winOutcome = {
+        originalPath: "C:\\Users\\Me\\cache",
+        trashPath: "C:\\$Recycle.Bin\\cache",
+        freedBytes: 512,
+        putBack: true,
+      };
+      invoke.mockResolvedValue(winOutcome);
+      const onTrashed = vi.fn();
+      const { result } = renderHook(() => useTrash(onTrashed));
+      await act(() => result.current.moveToTrash("C:\\Users\\Me\\cache"));
+      expect(invoke).toHaveBeenCalledWith("move_to_trash", { path: "C:\\Users\\Me\\cache" });
+      expect(result.current.trashedPaths.get("c:\\users\\me\\cache")).toEqual(winOutcome);
+      expect(onTrashed).toHaveBeenCalledWith("C:\\Users\\Me\\cache", 512);
+    });
   });
 });

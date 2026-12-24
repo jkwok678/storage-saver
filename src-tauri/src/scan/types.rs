@@ -13,14 +13,14 @@ pub struct DiskSummary {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildEntry {
-    pub(super) name: String,
-    pub(super) path: String,
-    pub(super) is_dir: bool,
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) is_dir: bool,
     /// Known up front for files and stored folders. `None` until a walk measures the folder.
-    pub(super) bytes: Option<u64>,
+    pub(crate) bytes: Option<u64>,
     /// Last modification time, in seconds since the Unix epoch.
-    pub(super) modified: Option<u64>,
-    pub(super) error: Option<String>,
+    pub(crate) modified: Option<u64>,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -72,13 +72,16 @@ pub struct SnapshotItem {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageSnapshot {
-    pub disk: Option<DiskSummary>,
+    /// Each readable volume by name.
+    pub volumes: Vec<(String, DiskSummary)>,
     pub current_path: Option<String>,
     pub current_items: Vec<SnapshotItem>,
     /// Items of the current folder left out because nothing has measured them yet.
     pub current_unmeasured: usize,
-    /// Folder the stored totals cover. `None` until a folder scan has finished.
-    pub scanned_root: Option<String>,
+    /// Folders the stored totals cover. Empty until a folder scan has finished.
+    pub scanned_roots: Vec<String>,
+    /// Whether those folders are every volume in full.
+    pub fully_scanned: bool,
     pub top_folders: Vec<SnapshotItem>,
     pub dense_folders: Vec<SnapshotItem>,
     pub largest_files: Vec<SnapshotItem>,
@@ -91,6 +94,6 @@ pub struct TrashOutcome {
     pub original_path: String,
     pub trash_path: String,
     pub freed_bytes: u64,
-    /// Whether Finder trashed it, so "Put Back" can restore it.
+    /// Whether Finder or the Recycle Bin trashed it, so "Put Back" / "Restore" can recover it.
     pub put_back: bool,
 }

@@ -1,12 +1,15 @@
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
+use super::cli::merge_path;
 use super::prompt::{age, build_system_instructions};
 use super::provider::{extract_json_object, is_model_id, parse_cursor_models};
 use super::recommend::{RawRecommendation, extract_recommendations, resolve_recommendations};
 use super::safety::{claude_settings, matches_safe_rule};
 use super::stream::{JsonStream, visible_streaming_prefix};
 use super::types::AiModel;
-use crate::scan::{SnapshotItem, StorageSnapshot};
+use crate::platform::ADVISOR_RULES;
+use crate::scan::{DiskSummary, SnapshotItem, StorageSnapshot};
 
 #[test]
 fn parses_cursor_model_list() {
@@ -87,6 +90,16 @@ fn hides_recommendations_block_while_streaming() {
         visible_streaming_prefix(half_fence),
         "You can delete your caches."
     );
+    let crlf_half_fence = "You can delete your caches.\r\n\r\n```recomm\r";
+    assert_eq!(
+        visible_streaming_prefix(crlf_half_fence),
+        "You can delete your caches."
+    );
+    let crlf_json_half_fence = "You can delete your caches.\r\n\r\n```json-recomm\r";
+    assert_eq!(
+        visible_streaming_prefix(crlf_json_half_fence),
+        "You can delete your caches."
+    );
 }
 
 #[test]
@@ -151,6 +164,7 @@ fn reads_claude_stream_json_error_result() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn drops_protected_and_parent_dir_recommendations() {
     let raw = |path: &str| RawRecommendation {
@@ -169,6 +183,196 @@ fn drops_protected_and_parent_dir_recommendations() {
     assert!(recs.is_empty(), "{recs:?}");
 }
 
+#[test]
+fn prompt_lists_each_volume_and_names_the_top_level() {
+    let disk = |used: u64, total: u64| DiskSummary {
+        total,
+        available: total - used,
+        used,
+    };
+    let gb = 1024 * 1024 * 1024;
+    let mut snapshot = empty_snapshot();
+    snapshot.volumes = vec![
+        ("Boot Disk".into(), disk(5 * gb, 10 * gb)),
+        ("Data (D:)".into(), disk(gb, 4 * gb)),
+    ];
+    snapshot.current_path = Some(String::new());
+    snapshot.scanned_roots = vec!["/".into()];
+    snapshot.fully_scanned = true;
+    snapshot
+        .largest_files
+        .push(item("/Users/me/a.dmg", 1024 * 1024));
+    let text = build_system_instructions(&snapshot);
+    let data = text.strip_prefix(ADVISOR_RULES).unwrap();
+    assert_eq!(
+        data,
+        "Boot Disk: 50.0% full — 5.0 GB used of 10.0 GB total (5.0 GB available)\n\
+         Data (D:): 25.0% full — 1.0 GB used of 4.0 GB total (3.0 GB available)\n\n\
+         Currently Viewed Folder: This PC\n\n\
+         Largest Individual Files Found:\n  - /Users/me/a.dmg (1.0 MB, modified 2 days ago)\n\n"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_recommendation_paths_normalise() {
+    let raw = |path: &str| RawRecommendation {
+        path: path.into(),
+        safety: "safe".into(),
+        reason: String::new(),
+    };
+    let home = crate::platform::home_dir().unwrap();
+    let recs = resolve_recommendations(
+        vec![
+            raw("C:/storage-saver-missing/Cache/"),
+            raw("~/storage-saver-missing"),
+            raw("~\\storage-saver-missing-too"),
+            raw("c:/windows/system32"),
+            raw("C:/"),
+            raw("C:foo"),
+            raw("/rooted"),
+            raw("C:/a/../b"),
+            raw("//server/share/x"),
+            raw("C:/bad\u{7}name"),
+        ],
+        &|| false,
+    );
+    let paths: Vec<&str> = recs.iter().map(|rec| rec.path.as_str()).collect();
+    let home = crate::platform::winpath::normalize(&home.to_string_lossy()).unwrap();
+    let mut expected = vec![
+        "C:\\storage-saver-missing\\Cache".to_string(),
+        format!("{home}\\storage-saver-missing"),
+        format!("{home}\\storage-saver-missing-too"),
+    ];
+    expected.sort();
+    let mut paths: Vec<String> = paths.into_iter().map(String::from).collect();
+    paths.sort();
+    assert_eq!(paths, expected);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_recommendations_dedup_case_insensitively_and_expand_env_vars() {
+    let raw = |path: &str| RawRecommendation {
+        path: path.into(),
+        safety: "safe".into(),
+        reason: String::new(),
+    };
+    let local_raw = std::env::var("LOCALAPPDATA").unwrap();
+    let local = crate::platform::winpath::normalize(&local_raw).unwrap();
+    let recs = resolve_recommendations(
+        vec![
+            raw("C:/storage-saver-missing/Cache/"),
+            raw("c:\\storage-saver-missing\\cache"),
+            raw("%LOCALAPPDATA%\\storage-saver-missing-env"),
+            raw("%localappdata%/storage-saver-missing-env-2"),
+        ],
+        &|| false,
+    );
+    let mut paths: Vec<String> = recs.into_iter().map(|rec| rec.path).collect();
+    paths.sort();
+    let mut expected = vec![
+        "C:\\storage-saver-missing\\Cache".to_string(),
+        format!("{local}\\storage-saver-missing-env"),
+        format!("{local}\\storage-saver-missing-env-2"),
+    ];
+    expected.sort();
+    assert_eq!(paths, expected);
+}
+
+#[test]
+fn merge_path_preserves_and_deduplicates_entries() {
+    let a = std::env::temp_dir().join("cli-a");
+    let b = std::env::temp_dir().join("cli-b");
+    let existing = std::env::join_paths([&b, &a]).unwrap();
+    let merged = merge_path(vec![a.clone()], Some(&existing));
+    let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+    assert_eq!(parts, vec![a, b]);
+}
+
+#[cfg(windows)]
+#[test]
+fn augmented_path_drops_malformed_quoted_entries_without_wiping_path() {
+    let merged = merge_path(
+        vec![PathBuf::from("C:\\cli-bin"), PathBuf::from("C:\\Bad\"Dir")],
+        Some(OsStr::new("C:\\Windows\\System32;C:\\Tools")),
+    );
+    let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+    assert_eq!(
+        parts,
+        vec![
+            PathBuf::from("C:\\cli-bin"),
+            PathBuf::from("C:\\Windows\\System32"),
+            PathBuf::from("C:\\Tools"),
+        ]
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn merge_path_handles_missing_existing_path() {
+    let a = PathBuf::from("/usr/local/bin");
+    let merged = merge_path(vec![a.clone()], Some(OsStr::new("")));
+    let parts: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+    assert_eq!(parts, vec![a]);
+}
+
+#[cfg(unix)]
+#[test]
+fn output_with_timeout_supports_single_and_tree_scopes() {
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    use super::cli::{ProcessScope, output_with_timeout};
+
+    for scope in [ProcessScope::Tree, ProcessScope::Single] {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo ok"]).stdin(Stdio::null());
+        let output = output_with_timeout(&mut cmd, Duration::from_secs(5), scope).unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn output_with_timeout_force_kills_when_sigterm_is_trapped() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::cli::{ProcessScope, output_with_timeout};
+
+    let start = Instant::now();
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", r#"trap "" TERM; sleep 30"#])
+        .stdin(Stdio::null());
+    let err =
+        output_with_timeout(&mut cmd, Duration::from_millis(200), ProcessScope::Tree).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "timed out too slowly: {:?}",
+        start.elapsed()
+    );
+}
+
+fn item(path: &str, bytes: u64) -> SnapshotItem {
+    let two_days_ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 2 * 86_400;
+    SnapshotItem {
+        path: path.into(),
+        name: String::new(),
+        is_dir: false,
+        bytes,
+        own_bytes: bytes,
+        modified: Some(two_days_ago),
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn only_known_caches_and_logs_count_as_safe() {
     let safe =
@@ -205,7 +409,7 @@ fn only_known_caches_and_logs_count_as_safe() {
 fn downgrades_safe_labels_the_app_does_not_recognise() {
     let recs = resolve_recommendations(
         vec![RawRecommendation {
-            path: "/tmp/storage-saver-not-a-cache".into(),
+            path: "~/storage-saver-not-a-cache".into(),
             safety: "safe".into(),
             reason: String::new(),
         }],
@@ -217,19 +421,20 @@ fn downgrades_safe_labels_the_app_does_not_recognise() {
 
 #[test]
 fn claude_may_not_read_credentials() {
-    let settings: serde_json::Value = serde_json::from_str(&claude_settings("/Users/me")).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&claude_settings()).unwrap();
     let deny = settings["permissions"]["deny"].as_array().unwrap();
-    assert!(deny.iter().any(|rule| rule == "Read(//Users/me/.ssh/**)"));
-    assert!(deny.iter().any(|rule| rule == "Read(//Users/me/.netrc)"));
+    assert!(deny.iter().any(|rule| rule == "Read(~/.ssh/**)"));
+    assert!(deny.iter().any(|rule| rule == "Read(~/.netrc)"));
 }
 
 fn empty_snapshot() -> StorageSnapshot {
     StorageSnapshot {
-        disk: None,
+        volumes: Vec::new(),
         current_path: None,
         current_items: Vec::new(),
         current_unmeasured: 0,
-        scanned_root: None,
+        scanned_roots: Vec::new(),
+        fully_scanned: false,
         top_folders: Vec::new(),
         dense_folders: Vec::new(),
         largest_files: Vec::new(),
@@ -244,22 +449,16 @@ fn prompt_says_what_has_not_been_scanned() {
     assert!(prompt.contains("No folder scan has finished"));
     assert!(prompt.contains("Largest Files scan has not been run"));
 
-    snapshot.scanned_root = Some("/Users/me".into());
-    snapshot.largest_files.push(SnapshotItem {
-        path: "/Users/me/old.dmg".into(),
-        name: "old.dmg".into(),
-        is_dir: false,
-        bytes: 1024 * 1024,
-        own_bytes: 1024 * 1024,
-        modified: Some(0),
-    });
+    snapshot.scanned_roots = vec!["/Users/me".into()];
+    snapshot
+        .largest_files
+        .push(item("/Users/me/old.dmg", 1024 * 1024));
     let prompt = build_system_instructions(&snapshot);
     assert!(prompt.contains("cover only /Users/me."));
     assert!(!prompt.contains("Largest Files scan has not been run"));
-    assert!(prompt.contains("/Users/me/old.dmg (1.0 MB, modified "));
-    assert!(prompt.contains("years ago)"));
+    assert!(prompt.contains("/Users/me/old.dmg (1.0 MB, modified 2 days ago)"));
 
-    snapshot.scanned_root = Some("/".into());
+    snapshot.fully_scanned = true;
     assert!(!build_system_instructions(&snapshot).contains("cover only"));
 }
 
@@ -271,4 +470,16 @@ fn ages_read_naturally() {
     assert_eq!(days(59), "59 days ago");
     assert_eq!(days(90), "3 months ago");
     assert_eq!(days(800), "2 years ago");
+}
+
+#[cfg(windows)]
+#[test]
+fn only_known_windows_caches_count_as_safe() {
+    let home = Path::new("C:\\Users\\me");
+    let safe = |rel: &str| matches_safe_rule(&home.join(rel), home);
+    assert!(safe("AppData\\Local\\Temp\\x"));
+    assert!(safe("appdata\\local\\npm-cache"));
+    assert!(safe(".cargo\\registry"));
+    assert!(!safe("AppData\\Local\\Temp"));
+    assert!(!safe("Documents\\taxes.pdf"));
 }

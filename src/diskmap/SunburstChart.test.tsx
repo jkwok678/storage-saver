@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { useWindowsUserAgent } from "../shared/testPlatform";
 import type { LayoutNode } from "./layout";
 import { SunburstChart } from "./SunburstChart";
 
@@ -162,5 +163,19 @@ describe("SunburstChart", () => {
     });
     expect(arc("Projects").getAttribute("tabindex")).toBe("0");
     expect(arc("Other", "img").getAttribute("tabindex")).toBeNull();
+  });
+});
+
+describe("SunburstChart on Windows", () => {
+  useWindowsUserAgent();
+
+  it("shows This PC for the virtual root and C: for a drive root", () => {
+    const { rerender } = renderChart({ rootPath: "", totalBytes: 2e9 });
+    expect(screen.getByRole("figure").getAttribute("aria-label")).toContain("This PC");
+    expect(screen.getByText("This PC")).toBeTruthy();
+
+    rerender(<SunburstChart {...defaultProps} rootPath={"C:\\"} totalBytes={2e9} />);
+    expect(screen.getByRole("figure").getAttribute("aria-label")).toContain("C:");
+    expect(screen.getByText("C:")).toBeTruthy();
   });
 });

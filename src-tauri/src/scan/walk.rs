@@ -6,20 +6,44 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::bulk::{BulkEntry, read_dir_bulk};
-use super::listing::{allocated_bytes, is_excluded, is_real_dir};
+use super::listing::is_real_dir;
 use super::lock;
 use super::scan_cancelled;
 use super::tree::{Tree, Trouble};
+use crate::platform::{BulkEntry, FileKey, allocated_bytes, is_excluded, read_dir_bulk};
 
 #[derive(Debug)]
 pub(super) struct Cancelled;
+
+/// Sharded hard-link deduplication set to avoid single-mutex contention on full-drive scans.
+pub(super) struct LinkSet {
+    shards: [Mutex<HashSet<FileKey>>; 64],
+}
+
+impl Default for LinkSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LinkSet {
+    pub(super) fn new() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Mutex::new(HashSet::new())),
+        }
+    }
+
+    pub(super) fn insert(&self, key: FileKey) -> bool {
+        let shard = (key.1 as usize) & 63;
+        lock(&self.shards[shard]).insert(key)
+    }
+}
 
 /// Walk `path` and record the total of every folder under it.
 pub(super) fn measure_tree(
     path: &Path,
     generation: Option<u64>,
-    links: &Arc<Mutex<HashSet<(u64, u64)>>>,
+    links: &Arc<LinkSet>,
 ) -> Result<Tree, Cancelled> {
     if generation.is_some_and(scan_cancelled) {
         return Err(Cancelled);
@@ -27,10 +51,10 @@ pub(super) fn measure_tree(
 
     let mut tree = Tree::new(path.to_path_buf());
     match fs::symlink_metadata(path) {
-        Ok(metadata) if is_real_dir(&metadata.file_type()) => {}
+        Ok(metadata) if is_real_dir(&metadata) => {}
         Ok(metadata) => {
             if metadata.is_file() {
-                tree.nodes[0].own = allocated_bytes(&metadata);
+                tree.nodes[0].own = allocated_bytes(path, &metadata);
             }
             tree.roll_up();
             return Ok(tree);
@@ -64,7 +88,7 @@ pub(super) fn measure_tree(
 /// What every folder read in one walk shares.
 struct Walk {
     tree: Mutex<Tree>,
-    links: Arc<Mutex<HashSet<(u64, u64)>>>,
+    links: Arc<LinkSet>,
     generation: Option<u64>,
 }
 
@@ -83,20 +107,15 @@ fn visit<'s>(scope: &rayon::Scope<'s>, walk: &'s Walk, dir: PathBuf, id: u32) {
 
     let mut own = 0u64;
     let mut trouble = Trouble::default();
+    let mut keyed = Vec::new();
     let mut folders = Vec::new();
     let read = read_dir_bulk(&dir, |entry| match entry {
         BulkEntry::File {
             bytes,
-            links,
-            dev,
-            file_id,
+            key: Some(key),
             ..
-        } => {
-            let repeat = links > 1 && !lock(&walk.links).insert((dev, file_id));
-            if !repeat {
-                own = own.saturating_add(bytes);
-            }
-        }
+        } => keyed.push((key, bytes)),
+        BulkEntry::File { bytes, .. } => own = own.saturating_add(bytes),
         BulkEntry::Folder(name) => folders.push(name),
         BulkEntry::Other => {}
         BulkEntry::Error(errno) => trouble.note_io(&io::Error::from_raw_os_error(errno)),
@@ -105,6 +124,11 @@ fn visit<'s>(scope: &rayon::Scope<'s>, walk: &'s Walk, dir: PathBuf, id: u32) {
         trouble.note_io(&err);
     }
     folders.retain(|name| !is_excluded(&dir.join(name)));
+    for (key, bytes) in keyed {
+        if walk.links.insert(key) {
+            own = own.saturating_add(bytes);
+        }
+    }
 
     let ids: Vec<u32> = {
         let mut tree = lock(&walk.tree);

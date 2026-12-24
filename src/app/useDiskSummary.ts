@@ -8,34 +8,35 @@ export type DiskSummary = {
   used: number;
 };
 
-/** Reads boot-disk capacity on mount and whenever `refresh` is called. */
-export function useDiskSummary() {
-  const [summary, setSummary] = useState<DiskSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
+/** Reads the capacity of the volume at `path` on mount, when it changes, and on `refresh`. */
+export function useDiskSummary(path: string) {
+  const [result, setResult] = useState<{ path: string; summary: DiskSummary } | null>(null);
+  const [error, setError] = useState<{ path: string; message: string } | null>(null);
   const [run, setRun] = useState(0);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `run` re-reads on refresh.
   useEffect(() => {
     if (!runningInApp()) {
-      setError("Open Storage Saver to read this disk.");
+      setError({ path, message: "Open Storage Saver to read this disk." });
       return;
     }
     let active = true;
-    invoke<DiskSummary>("disk_summary")
+    invoke<DiskSummary>("disk_summary", { path })
       .then((next) => {
         if (!active) return;
-        setSummary(next);
+        setResult({ path, summary: next });
         setError(null);
       })
       .catch((reason: unknown) => {
-        if (active) setError(errorText(reason));
+        if (active) setError({ path, message: errorText(reason) });
       });
     return () => {
       active = false;
     };
-  }, [run]);
+  }, [path, run]);
 
   const refresh = useCallback(() => setRun((current) => current + 1), []);
 
-  return { summary, error, refresh };
+  const summary = result?.path === path ? result.summary : null;
+  return { summary, error: error?.path === path ? error.message : null, refresh };
 }

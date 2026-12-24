@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useWindowsUserAgent } from "../shared/testPlatform";
 import LargestFilesView from "./LargestFilesView";
 import { useLargestScan } from "./useLargestScan";
 
@@ -87,5 +88,25 @@ describe("LargestFilesView", () => {
     scanState();
     rerender(<LargestFilesView />);
     expect(screen.getByText("No files found.")).toBeTruthy();
+  });
+});
+
+describe("LargestFilesView on Windows", () => {
+  useWindowsUserAgent();
+
+  const winFiles = [
+    { name: "movie.mov", path: "C:\\Users\\me\\movie.mov", bytes: 4096 },
+    { name: "pagefile.sys", path: "D:\\pagefile.sys", bytes: 1024 },
+  ];
+
+  it("names this PC, File Explorer, Enter, and Windows parent paths", () => {
+    scanState({ files: winFiles, scanning: true, scanned: 3 });
+    render(<LargestFilesView />);
+    expect(screen.getByText(/Scanning this PC/)).toBeTruthy();
+    expect(screen.getByText("Double-click a file to show it in File Explorer")).toBeTruthy();
+    expect(screen.getByText("C:\\Users\\me")).toBeTruthy();
+    expect(screen.getByText("D:\\")).toBeTruthy();
+    const row = screen.getByText("movie.mov").closest("button") as HTMLButtonElement;
+    expect(row.title).toContain("press Enter to show in File Explorer");
   });
 });

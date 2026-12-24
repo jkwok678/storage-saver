@@ -1,3 +1,5 @@
+import { platform } from "./platform";
+
 export function formatBytes(bytes: number): string {
   const units = ["bytes", "KB", "MB", "GB", "TB", "PB"];
   let value = bytes;
@@ -22,13 +24,7 @@ export function runningInApp(): boolean {
 }
 
 export function breadcrumbs(path: string): Array<{ label: string; path: string }> {
-  const crumbs = [{ label: "This Mac", path: "/" }];
-  let current = "";
-  for (const part of path.split("/").filter(Boolean)) {
-    current += `/${part}`;
-    crumbs.push({ label: part, path: current });
-  }
-  return crumbs;
+  return platform().breadcrumbs(path);
 }
 
 const dateFormat = new Intl.DateTimeFormat(undefined, {
@@ -45,29 +41,38 @@ export function formatDate(seconds: number | null): string {
 }
 
 const EXTENSION_KINDS: Record<string, string> = {
+  "7z": "7-Zip archive",
   avi: "AVI movie",
+  bat: "Windows batch file",
   bmp: "Bitmap image",
+  cmd: "Windows command script",
   csv: "CSV document",
+  dll: "Dynamic link library",
   dmg: "Disk image",
   doc: "Word document",
   docx: "Word document",
+  exe: "Windows application",
   gif: "GIF image",
   gz: "Gzip archive",
   heic: "HEIC image",
+  iso: "Disk image",
   jpeg: "JPEG image",
   jpg: "JPEG image",
   js: "JavaScript file",
   json: "JSON document",
+  lnk: "Windows shortcut",
   m4a: "AAC audio",
   m4v: "MPEG-4 movie",
   md: "Markdown document",
   mov: "QuickTime movie",
   mp3: "MP3 audio",
   mp4: "MPEG-4 movie",
+  msi: "Windows installer",
   pdf: "PDF document",
   png: "PNG image",
   ppt: "PowerPoint presentation",
   pptx: "PowerPoint presentation",
+  ps1: "PowerShell script",
   svg: "SVG image",
   tar: "Tar archive",
   tif: "TIFF image",
@@ -75,6 +80,7 @@ const EXTENSION_KINDS: Record<string, string> = {
   ts: "TypeScript file",
   tsx: "TypeScript file",
   txt: "Text document",
+  vhdx: "Virtual hard disk",
   wav: "WAV audio",
   webp: "Web image",
   xls: "Excel spreadsheet",
@@ -82,8 +88,8 @@ const EXTENSION_KINDS: Record<string, string> = {
   zip: "ZIP archive",
 };
 
-export function kindOf(name: string, isDir: boolean): string {
-  if (isDir) return "Folder";
+export function kindOf(name: string, isDir: boolean, path?: string): string {
+  if (isDir) return path && platform().isVolumeRoot(path) ? "Drive" : "Folder";
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return name.startsWith(".") ? "Hidden file" : "Document";
   const extension = name.slice(dot + 1).toLowerCase();
@@ -92,8 +98,7 @@ export function kindOf(name: string, isDir: boolean): string {
 }
 
 export function parentPath(path: string): string {
-  const slash = path.lastIndexOf("/");
-  return slash <= 0 ? "/" : path.slice(0, slash);
+  return platform().parentPath(path);
 }
 
 /** The latest item moved to the Trash. `seq` changes even when the same path comes back. */
@@ -101,6 +106,16 @@ export type TrashedItem = { path: string; seq: number };
 
 /** Whether `path` is `ancestor` or sits somewhere inside it. */
 export function isWithin(path: string, ancestor: string): boolean {
-  if (ancestor === "/") return path.startsWith("/");
-  return path === ancestor || path.startsWith(`${ancestor}/`);
+  return platform().isWithin(path, ancestor);
+}
+
+/** Closest surviving ancestor of `path` after `trashedPath` is removed, keeping `path`'s casing. */
+export function survivingParent(path: string, trashedPath: string): string {
+  let next = path;
+  while (isWithin(next, trashedPath)) {
+    const up = parentPath(next);
+    if (up === next) return parentPath(trashedPath);
+    next = up;
+  }
+  return next;
 }

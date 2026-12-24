@@ -8129,6 +8129,8 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "jiff 0.2.38",
+ "serde",
+ "serde_json",
  "storage-saver-core",
 ]
 

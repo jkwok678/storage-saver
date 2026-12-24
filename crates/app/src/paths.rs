@@ -2,6 +2,8 @@
 //!
 //! The empty path is the top level that lists volumes instead of folders.
 
+use std::path::PathBuf;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
     Mac,
@@ -158,6 +160,76 @@ impl Os {
             Self::Mac => "⌘,",
             Self::Windows => "Ctrl+,",
         }
+    }
+
+    /// What people call the computer.
+    pub fn machine(self) -> &'static str {
+        match self {
+            Self::Mac => "Mac",
+            Self::Windows => "PC",
+        }
+    }
+
+    pub fn file_manager(self) -> &'static str {
+        match self {
+            Self::Mac => "Finder",
+            Self::Windows => "File Explorer",
+        }
+    }
+
+    pub fn trash_name(self) -> &'static str {
+        match self {
+            Self::Mac => "Trash",
+            Self::Windows => "Recycle Bin",
+        }
+    }
+
+    /// Where "Move to" sends an item, phrased for a tooltip.
+    pub fn trash_target(self) -> &'static str {
+        match self {
+            Self::Mac => "macOS Trash",
+            Self::Windows => "the Recycle Bin",
+        }
+    }
+
+    /// How to get back an item that was moved to the Trash.
+    pub fn restore_hint(self, put_back: bool) -> &'static str {
+        match (self, put_back) {
+            (Self::Mac, true) => "Restore it with Put Back in Finder.",
+            (Self::Mac, false) => {
+                "Put Back is unavailable: allow Storage Saver to control Finder in System \
+                 Settings › Privacy & Security › Automation."
+            }
+            (Self::Windows, true) => "Restore it from the Recycle Bin.",
+            (Self::Windows, false) => {
+                "Restoring is unavailable: this item could not be placed in the Recycle Bin with \
+                 its restore information."
+            }
+        }
+    }
+
+    /// Questions the AI Advisor suggests.
+    pub fn starter_prompts(self) -> [&'static str; 4] {
+        [
+            "What can I safely delete right now to free up space?",
+            "Analyze the current folder and tell me what is taking space",
+            "Explain my largest files and what can be cleaned up",
+            match self {
+                Self::Mac => "Find developer caches, DerivedData, and build artifacts",
+                Self::Windows => "Find developer caches, temp files, and build artifacts",
+            },
+        ]
+    }
+
+    /// Where the app keeps its own files, in the user's profile.
+    pub fn app_data_dir(self) -> Option<PathBuf> {
+        let parent = match self {
+            Self::Mac => {
+                PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support")
+            }
+            Self::Windows => PathBuf::from(std::env::var_os("APPDATA")?),
+        };
+        Some(parent.join("com.jonathankwok.storage-saver"))
     }
 
     /// The top level, then the volume, then each folder down to `path`.
@@ -333,5 +405,49 @@ mod tests {
             "Disk usage of My Drive"
         );
         assert_eq!(Os::Windows.disk_label("C:\\"), "Disk usage of C:");
+    }
+
+    #[test]
+    fn the_trash_has_the_name_each_system_gives_it() {
+        assert_eq!(Os::Mac.file_manager(), "Finder");
+        assert_eq!(Os::Mac.trash_name(), "Trash");
+        assert_eq!(Os::Mac.trash_target(), "macOS Trash");
+        assert_eq!(Os::Windows.file_manager(), "File Explorer");
+        assert_eq!(Os::Windows.trash_name(), "Recycle Bin");
+        assert_eq!(Os::Windows.trash_target(), "the Recycle Bin");
+        assert_eq!((Os::Mac.machine(), Os::Windows.machine()), ("Mac", "PC"));
+    }
+
+    #[test]
+    fn the_restore_hint_says_whether_it_can_be_put_back() {
+        assert_eq!(
+            Os::Mac.restore_hint(true),
+            "Restore it with Put Back in Finder."
+        );
+        assert!(
+            Os::Mac
+                .restore_hint(false)
+                .ends_with("in System Settings › Privacy & Security › Automation.")
+        );
+        assert_eq!(
+            Os::Windows.restore_hint(true),
+            "Restore it from the Recycle Bin."
+        );
+        assert!(
+            Os::Windows
+                .restore_hint(false)
+                .starts_with("Restoring is unavailable: this item could not")
+        );
+    }
+
+    #[test]
+    fn starter_prompts_name_what_each_system_has() {
+        let last = |os: Os| os.starter_prompts()[3];
+        assert!(last(Os::Mac).contains("DerivedData"));
+        assert!(last(Os::Windows).contains("temp files"));
+        assert_eq!(
+            Os::Mac.starter_prompts()[..3],
+            Os::Windows.starter_prompts()[..3]
+        );
     }
 }

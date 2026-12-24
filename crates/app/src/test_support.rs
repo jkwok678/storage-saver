@@ -23,11 +23,15 @@ pub struct FakeBackend {
     pub providers: Vec<AiProviderStatus>,
     pub models: Vec<AiModel>,
     pub answer: Vec<AiQueryEvent>,
+    /// Fails questions, after `answer`, and model lists while it is set.
+    pub ai_error: Mutex<Option<String>>,
     /// Folders scanned, and whether each was a refresh.
     pub scans: Mutex<Vec<(String, bool)>>,
     pub largest_scans: Mutex<Vec<String>>,
     pub trashed: Mutex<Vec<String>>,
     pub queries: Mutex<Vec<AiQuery>>,
+    /// How often a question was stopped.
+    pub ai_stops: Mutex<usize>,
 }
 
 impl FakeBackend {
@@ -43,6 +47,10 @@ impl FakeBackend {
 
     pub fn take_scans(&self) -> Vec<(String, bool)> {
         std::mem::take(&mut *self.scans.lock().unwrap())
+    }
+
+    fn ai_result<T>(&self, value: T) -> Result<T, String> {
+        self.ai_error.lock().unwrap().clone().map_or(Ok(value), Err)
     }
 
     fn provider(&self, id: &str, connected: bool) -> Result<AiProviderStatus, String> {
@@ -121,7 +129,7 @@ impl Backend for FakeBackend {
     }
 
     fn ai_models(&self, _: &str) -> Result<Vec<AiModel>, String> {
-        Ok(self.models.clone())
+        self.ai_result(self.models.clone())
     }
 
     fn query_ai(&self, query: &AiQuery, on_event: &dyn Fn(AiQueryEvent)) -> Result<(), String> {
@@ -129,10 +137,12 @@ impl Backend for FakeBackend {
         for event in &self.answer {
             on_event(event.clone());
         }
-        Ok(())
+        self.ai_result(())
     }
 
-    fn stop_ai_query(&self) {}
+    fn stop_ai_query(&self) {
+        *self.ai_stops.lock().unwrap() += 1;
+    }
 }
 
 /// Opens `build`'s view at `path`, set up as the app sets it up, once its first scan is done.

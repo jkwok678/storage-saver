@@ -32,6 +32,22 @@ cargo run -p storage-saver-gpui -- ~/Code    # opens a folder
 
 `rust-toolchain.toml` pins the Rust version because GPUI needs a recent one. Full Xcode is not needed.
 
+### Packaging
+
+[cargo-packager](https://github.com/crabnebula-dev/cargo-packager) makes the macOS `.app` and `.dmg` and
+the Windows installer. Its settings are in `crates/app/Cargo.toml`, which also gives the version.
+
+```sh
+cargo install --locked --version 0.11.8 cargo-packager
+cargo build --release --locked -p storage-saver-gpui
+cargo packager --release -p storage-saver-gpui --formats app,dmg   # macOS
+cargo packager --release -p storage-saver-gpui --formats nsis      # Windows
+```
+
+The packages are written to `target/release/native`. On macOS, `CI=true` skips the Finder step that
+arranges the `.dmg` window. The `.app` needs macOS 12 or later and is only signed ad hoc, and the
+Windows installer is unsigned and per user, so both systems warn when a downloaded copy is first opened.
+
 ## Dependency policy
 
 `pnpm-workspace.yaml` sets `minimumReleaseAge` so pnpm only installs versions published at least

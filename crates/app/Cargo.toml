@@ -15,3 +15,28 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre
 
 [dev-dependencies]
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["test-support"] }
+
+[build-dependencies]
+# The version GPUI uses for its own Windows resources.
+embed-resource = "3"
+
+# Read by cargo-packager; the version comes from this package. Paths are relative to this file.
+[package.metadata.packager]
+product-name = "Storage Saver"
+identifier = "com.jonathankwok.storage-saver"
+description = "Shows what takes up disk space and helps clean it up."
+category = "Utility"
+icons = ["assets/app-icons/icon.icns", "assets/app-icons/icon.ico"]
+out-dir = "../../target/release/native"
+
+[package.metadata.packager.macos]
+# What GPUI builds its Metal shaders for.
+minimum-system-version = "12.0"
+info-plist-path = "packaging/Info.plist"
+entitlements = "packaging/entitlements.plist"
+# Ad hoc: no certificate, but the bundle is sealed, so macOS does not call a download damaged.
+signing-identity = "-"
+
+[package.metadata.packager.nsis]
+installMode = "currentUser"
+installer-icon = "assets/app-icons/icon.ico"

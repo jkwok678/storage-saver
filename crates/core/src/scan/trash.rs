@@ -50,24 +50,17 @@ pub fn is_protected_path(path: &Path) -> bool {
     platform::is_protected_path(path) || holds_credentials(path)
 }
 
-pub(super) async fn move_to_trash(path: String) -> Result<TrashOutcome, String> {
-    let path = platform::normalize_input(&path)?;
-    match tauri::async_runtime::spawn_blocking(move || {
-        let target = Path::new(&path);
-        let trash_dir = platform::trash_dir_for(target)?;
-        trash_path_into(
-            target,
-            &trash_dir,
-            stored_for(target),
-            &STORED_LARGEST,
-            platform::move_to_trash,
-        )
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
+pub(super) fn move_to_trash(path: &str) -> Result<TrashOutcome, String> {
+    let path = platform::normalize_input(path)?;
+    let target = Path::new(&path);
+    let trash_dir = platform::trash_dir_for(target)?;
+    trash_path_into(
+        target,
+        &trash_dir,
+        stored_for(target),
+        &STORED_LARGEST,
+        platform::move_to_trash,
+    )
 }
 
 /// Move `target` to the Trash with `move_item`, which returns where it landed and whether

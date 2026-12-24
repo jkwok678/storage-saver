@@ -16,8 +16,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use tauri::ipc::Channel;
-
 use crate::platform;
 
 pub use snapshot::{inspect_path_size, storage_snapshot};
@@ -69,52 +67,41 @@ fn largest_cancelled(generation: u64) -> bool {
     LARGEST_GENERATION.load(Ordering::Acquire) != generation
 }
 
-#[tauri::command]
-pub async fn disk_summary(path: Option<String>) -> Result<DiskSummary, String> {
-    let path = path
-        .map(|path| platform::normalize_input(&path))
-        .transpose()?;
-    match tauri::async_runtime::spawn_blocking(move || {
-        platform::volume_summary(path.as_deref().map(Path::new))
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
+/// Capacity of the volume holding `path`, or of every volume together when `None` or empty.
+pub fn disk_summary(path: Option<&str>) -> Result<DiskSummary, String> {
+    let path = path.map(platform::normalize_input).transpose()?;
+    platform::volume_summary(path.as_deref().map(Path::new))
 }
 
-#[tauri::command]
-pub async fn scan_directory(
-    path: String,
+/// List a folder and size what is in it. `on_event` returns false once nobody is listening.
+pub fn scan_directory(
+    path: &str,
     refresh: bool,
-    on_event: Channel<ScanEvent>,
+    on_event: impl FnMut(ScanEvent) -> bool,
 ) -> Result<(), String> {
-    directory::scan_directory(path, refresh, on_event).await
+    directory::scan_directory(path, refresh, on_event)
 }
 
-#[tauri::command]
 pub fn stop_scan() {
     SCAN_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
-#[tauri::command]
-pub async fn scan_largest_files(
-    path: String,
+/// Rank the largest files under a folder. `on_event` returns false once nobody is listening.
+/// It is called from a reporter thread while the walk runs.
+pub fn scan_largest_files(
+    path: &str,
     limit: usize,
-    on_event: Channel<LargestEvent>,
+    on_event: impl Fn(LargestEvent) -> bool + Sync,
 ) -> Result<(), String> {
-    largest::scan_largest_files(path, limit, on_event).await
+    largest::scan_largest_files(path, limit, on_event)
 }
 
-#[tauri::command]
 pub fn stop_largest_scan() {
     LARGEST_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
-#[tauri::command]
-pub async fn move_to_trash(path: String) -> Result<TrashOutcome, String> {
-    trash::move_to_trash(path).await
+pub fn move_to_trash(path: &str) -> Result<TrashOutcome, String> {
+    trash::move_to_trash(path)
 }
 
 #[cfg(test)]

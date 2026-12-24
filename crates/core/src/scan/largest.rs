@@ -8,8 +8,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use tauri::ipc::Channel;
-
 use super::listing::is_real_dir;
 use super::lock;
 use super::types::{LargestEvent, LargestFile};
@@ -17,26 +15,13 @@ use super::walk::{LinkSet, walk_pool};
 use super::{LARGEST_GENERATION, STORED_LARGEST, largest_cancelled};
 use crate::platform::{self, BulkEntry, is_excluded, read_dir_bulk};
 
-pub(super) async fn scan_largest_files(
-    path: String,
+pub(super) fn scan_largest_files(
+    path: &str,
     limit: usize,
-    on_event: Channel<LargestEvent>,
-) -> Result<(), String> {
-    match tauri::async_runtime::spawn_blocking(move || run_largest_scan(path, limit, on_event))
-        .await
-    {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-fn run_largest_scan(
-    path: String,
-    limit: usize,
-    on_event: Channel<LargestEvent>,
+    on_event: impl Fn(LargestEvent) -> bool + Sync,
 ) -> Result<(), String> {
     let generation = LARGEST_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    let path = platform::normalize_input(&path)?;
+    let path = platform::normalize_input(path)?;
     let roots = if path == platform::VIRTUAL_ROOT {
         platform::volumes()
             .into_iter()
@@ -74,7 +59,7 @@ fn run_largest_scan(
                             }
                             *stored = files.clone();
                         }
-                        if events.send(LargestEvent::Batch { files, scanned }).is_err() {
+                        if !events(LargestEvent::Batch { files, scanned }) {
                             break;
                         }
                     }
@@ -102,11 +87,11 @@ fn run_largest_scan(
         }
         *stored = final_files.clone();
     }
-    let _ = on_event.send(LargestEvent::Batch {
+    let _ = on_event(LargestEvent::Batch {
         files: final_files,
         scanned,
     });
-    let _ = on_event.send(LargestEvent::Done { scanned });
+    let _ = on_event(LargestEvent::Done { scanned });
     Ok(())
 }
 

@@ -23,58 +23,30 @@ const CLAUDE_MODELS: &[(&str, &str)] = &[
 /// Levels `claude --effort` accepts. Cursor puts the effort in the model id instead.
 pub(super) const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-pub(super) async fn ai_providers_status() -> Result<Vec<AiProviderStatus>, String> {
-    match tauri::async_runtime::spawn_blocking(|| {
-        let (claude, cursor) = std::thread::scope(|scope| {
-            let claude_job = scope.spawn(check_claude_status);
-            let cursor_job = scope.spawn(check_cursor_status);
-            (
-                claude_job.join().unwrap_or_else(|_| AiProviderStatus {
-                    id: "claude".into(),
-                    name: "Claude Code".into(),
-                    installed: false,
-                    connected: false,
-                    account: None,
-                    detail: Some("Failed to check status".into()),
-                }),
-                cursor_job.join().unwrap_or_else(|_| AiProviderStatus {
-                    id: "cursor".into(),
-                    name: "Cursor".into(),
-                    installed: false,
-                    connected: false,
-                    account: None,
-                    detail: Some("Failed to check status".into()),
-                }),
-            )
-        });
-        Ok(vec![claude, cursor])
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-pub(super) async fn connect_ai_provider(provider: String) -> Result<AiProviderStatus, String> {
-    match tauri::async_runtime::spawn_blocking(move || run_connect_provider(&provider)).await {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-pub(super) async fn disconnect_ai_provider(provider: String) -> Result<AiProviderStatus, String> {
-    match tauri::async_runtime::spawn_blocking(move || run_disconnect_provider(&provider)).await {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-pub(super) async fn ai_models(provider: String) -> Result<Vec<AiModel>, String> {
-    match tauri::async_runtime::spawn_blocking(move || list_ai_models(&provider)).await {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
+pub fn ai_providers_status() -> Vec<AiProviderStatus> {
+    let (claude, cursor) = std::thread::scope(|scope| {
+        let claude_job = scope.spawn(check_claude_status);
+        let cursor_job = scope.spawn(check_cursor_status);
+        (
+            claude_job.join().unwrap_or_else(|_| AiProviderStatus {
+                id: "claude".into(),
+                name: "Claude Code".into(),
+                installed: false,
+                connected: false,
+                account: None,
+                detail: Some("Failed to check status".into()),
+            }),
+            cursor_job.join().unwrap_or_else(|_| AiProviderStatus {
+                id: "cursor".into(),
+                name: "Cursor".into(),
+                installed: false,
+                connected: false,
+                account: None,
+                detail: Some("Failed to check status".into()),
+            }),
+        )
+    });
+    vec![claude, cursor]
 }
 
 fn check_claude_status() -> AiProviderStatus {
@@ -252,7 +224,7 @@ pub(super) fn cursor_status(val: &serde_json::Value) -> AiProviderStatus {
     }
 }
 
-fn run_connect_provider(provider: &str) -> Result<AiProviderStatus, String> {
+pub fn connect_ai_provider(provider: &str) -> Result<AiProviderStatus, String> {
     match provider {
         "claude" => {
             let binary = find_binary(&["claude"]).ok_or_else(|| {
@@ -304,7 +276,7 @@ fn run_connect_provider(provider: &str) -> Result<AiProviderStatus, String> {
     }
 }
 
-fn run_disconnect_provider(provider: &str) -> Result<AiProviderStatus, String> {
+pub fn disconnect_ai_provider(provider: &str) -> Result<AiProviderStatus, String> {
     match provider {
         "claude" => {
             if let Some(binary) = find_binary(&["claude"]) {
@@ -334,7 +306,7 @@ fn run_disconnect_provider(provider: &str) -> Result<AiProviderStatus, String> {
     }
 }
 
-fn list_ai_models(provider: &str) -> Result<Vec<AiModel>, String> {
+pub fn ai_models(provider: &str) -> Result<Vec<AiModel>, String> {
     match provider {
         "claude" => Ok(CLAUDE_MODELS
             .iter()

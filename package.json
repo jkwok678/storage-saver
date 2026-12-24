@@ -15,9 +15,9 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "fallow": "fallow dead-code --fail-on-issues && fallow dupes && fallow health --coverage coverage/coverage-final.json",
-    "rust:fmt": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
-    "rust:clippy": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
-    "rust:test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "rust:fmt": "cargo fmt --all --check",
+    "rust:clippy": "cargo clippy --workspace --all-targets -- -D warnings",
+    "rust:test": "cargo test --workspace",
     "check:web": "pnpm typecheck && pnpm lint && pnpm test:coverage && pnpm fallow",
     "check:rust": "pnpm rust:fmt && pnpm rust:clippy && pnpm rust:test",
     "check": "pnpm check:web && pnpm check:rust"

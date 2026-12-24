@@ -1,4 +1,4 @@
-//! Provider status, chat turns, and advisor events sent to the frontend.
+//! Provider status, chat turns, and advisor events sent to the UI.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,18 @@ pub struct AiModel {
 pub struct ChatTurn {
     pub role: String,
     pub content: String,
+}
+
+/// One question for the advisor, with the chat so far.
+#[derive(Clone, Debug)]
+pub struct AiQuery {
+    pub provider: String,
+    pub prompt: String,
+    pub current_path: Option<String>,
+    pub history: Vec<ChatTurn>,
+    /// The CLI's own default when `None`.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

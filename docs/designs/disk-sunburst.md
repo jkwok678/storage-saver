@@ -27,7 +27,7 @@ Add a `diskmap` view that paints a 4-ring SVG sunburst from the existing one-lev
 
 `scan_directory` lists one folder, fills sizes from `STORED` when present, and walks only missing folders. `measure_tree` records **every nested folder** under those children, then `store_scan` grafts them. So after the chart-root scan **completes**, a child `scan_directory(path, refresh: false)` is `readdir` + cache lookup, not a second walk.
 
-`SCAN_GENERATION` in `src-tauri/src/scan/mod.rs` is process-global. Starting a child scan while the root is still walking would abort that walk. **Never enqueue child listings until the parent job’s `Done` (or invoke settle).** Serialize every invoke.
+`SCAN_GENERATION` in `crates/core/src/scan/mod.rs` is process-global. Starting a child scan while the root is still walking would abort that walk. **Never enqueue child listings until the parent job’s `Done` (or invoke settle).** Serialize every invoke.
 
 `useDirectoryScan` today always `setEntries([])` when `request` changes. Disk Map must not reuse that hook for the tree; it would blank the chart on every nested path. Extract the Channel/invoke helper and give Disk Map its own map-based hook.
 

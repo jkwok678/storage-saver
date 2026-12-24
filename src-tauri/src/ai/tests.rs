@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::cli::merge_path;
 use super::prompt::{age, build_system_instructions};
-use super::provider::{extract_json_object, is_model_id, parse_cursor_models};
+use super::provider::{cursor_status, extract_json_object, is_model_id, parse_cursor_models};
 use super::recommend::{RawRecommendation, extract_recommendations, resolve_recommendations};
 use super::safety::{claude_settings, matches_safe_rule};
 use super::stream::{JsonStream, visible_streaming_prefix};
@@ -482,4 +482,28 @@ fn only_known_windows_caches_count_as_safe() {
     assert!(safe(".cargo\\registry"));
     assert!(!safe("AppData\\Local\\Temp"));
     assert!(!safe("Documents\\taxes.pdf"));
+}
+
+#[test]
+fn cursor_status_reads_the_account_and_spots_a_stale_sign_in() {
+    let signed_in = cursor_status(&serde_json::json!({
+        "isAuthenticated": true,
+        "userInfo": { "email": "me@example.com" }
+    }));
+    assert!(signed_in.connected);
+    assert_eq!(signed_in.account.as_deref(), Some("me@example.com"));
+
+    let stale = cursor_status(&serde_json::json!({
+        "isAuthenticated": true,
+        "message": "Logged in (unable to fetch user details)"
+    }));
+    assert!(!stale.connected);
+    assert!(stale.detail.unwrap().contains("may have expired"));
+
+    let signed_out = cursor_status(&serde_json::json!({
+        "isAuthenticated": false,
+        "message": "Not logged in"
+    }));
+    assert!(!signed_out.connected);
+    assert_eq!(signed_out.detail.as_deref(), Some("Not logged in"));
 }

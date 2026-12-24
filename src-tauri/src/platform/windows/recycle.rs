@@ -13,11 +13,13 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_ADDUNDORECORD,
     FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink,
-    IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
-    TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName, SHQUERYRBINFO,
+    SHQueryRecycleBinW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::core::{HRESULT, PCWSTR, Ref, implement};
 
+use super::volumes::volumes;
+use crate::platform::Notable;
 use crate::platform::winpath::{self, ProtectedEnv};
 
 /// The shell parses paths only up to `MAX_PATH` and rejects `\\?\` verbatim paths, so longer
@@ -60,6 +62,34 @@ pub(crate) fn trash_dir_for(target: &Path) -> Result<PathBuf, String> {
         "{}:\\$Recycle.Bin",
         char::from(b'A' + drive)
     )))
+}
+
+/// What the user's Recycle Bin holds on the drive at `root`. The shell answers for this user alone,
+/// where walking `$Recycle.Bin` would run into other users' folders.
+fn recycle_bin_bytes(root: &Path) -> Option<u64> {
+    let wide: Vec<u16> = root.to_str()?.encode_utf16().chain([0]).collect();
+    let mut info = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `wide` is null-terminated, and `info` carries its own size as the call requires.
+    unsafe { SHQueryRecycleBinW(PCWSTR(wide.as_ptr()), &mut info) }.ok()?;
+    u64::try_from(info.i64Size).ok()
+}
+
+/// The Recycle Bin of every fixed drive whose size the shell reports.
+pub(super) fn recycle_bins() -> Vec<Notable> {
+    volumes()
+        .into_iter()
+        .filter_map(|volume| {
+            Some(Notable {
+                bytes: Some(recycle_bin_bytes(&volume.path)?),
+                path: trash_dir_for(&volume.path).ok()?,
+                label: format!("Recycle Bin of {}", volume.label),
+                measure: false,
+            })
+        })
+        .collect()
 }
 
 /// Recycle through `IFileOperation` with `FOFX_RECYCLEONDELETE`, which records where the item came

@@ -217,7 +217,7 @@ const NOTABLE: &[(&str, &str, bool)] = &[
     ("SystemRoot", "SoftwareDistribution\\Download", false),
 ];
 
-/// Cleanup locations under the profile and the Windows folder.
+/// Cleanup locations under the profile and the Windows folder, and each drive's Recycle Bin.
 pub(crate) fn notable_locations() -> Vec<Notable> {
     NOTABLE
         .iter()
@@ -226,8 +226,10 @@ pub(crate) fn notable_locations() -> Vec<Notable> {
                 path: env_path(var)?.join(rel),
                 label: format!("%{var}%\\{rel}"),
                 measure,
+                bytes: None,
             })
         })
+        .chain(recycle::recycle_bins())
         .collect()
 }
 

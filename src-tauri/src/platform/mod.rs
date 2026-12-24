@@ -16,6 +16,9 @@ pub(crate) mod winpath;
 #[cfg(not(any(target_os = "macos", windows)))]
 compile_error!("Storage Saver supports macOS and Windows only.");
 
+/// The path that lists every volume instead of a folder.
+pub(crate) const VIRTUAL_ROOT: &str = "";
+
 /// Identifies a file that other names may link to: volume and file id.
 pub(crate) type FileKey = (u64, u64);
 
@@ -35,12 +38,14 @@ pub(crate) enum BulkEntry {
     Error(i32),
 }
 
-/// A common cleanup location under the user's home folder.
+/// A place worth cleaning up, such as a cache folder or the Trash.
 pub(crate) struct Notable {
     pub(crate) path: std::path::PathBuf,
     pub(crate) label: String,
     /// Worth measuring when no scan has covered it yet.
     pub(crate) measure: bool,
+    /// Set when the system reports the size itself, which beats a scan or a walk.
+    pub(crate) bytes: Option<u64>,
 }
 
 /// A disk the user can open from the top level.

@@ -418,3 +418,30 @@ fn credentials_cannot_be_trashed() {
     assert!(is_protected_path(&home.join(".SSH").join("id_ed25519")));
     assert!(!is_protected_path(&home.join(".ssh-backup")));
 }
+
+#[test]
+fn notable_size_from_the_system_beats_a_walk() {
+    let root = TempDir::new();
+    fs::write(root.0.join("a.bin"), vec![1u8; 64 * 1024]).unwrap();
+    let item = |path: &Path, measure, bytes| {
+        notable_item(Notable {
+            path: path.to_path_buf(),
+            label: "Bin".into(),
+            measure,
+            bytes,
+        })
+        .map(|item| item.bytes)
+    };
+    assert_eq!(item(&root.0, true, Some(7)), Some(7));
+    assert_eq!(
+        item(&root.0, true, None),
+        Some(file_bytes(&root.0.join("a.bin")))
+    );
+    assert_eq!(item(&root.0, false, None), None);
+    assert_eq!(
+        item(&root.0, true, Some(0)),
+        None,
+        "an empty bin is left out"
+    );
+    assert_eq!(item(&root.0.join("missing"), true, Some(7)), None);
+}

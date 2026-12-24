@@ -37,7 +37,7 @@ fn run_largest_scan(
 ) -> Result<(), String> {
     let generation = LARGEST_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     let path = platform::normalize_input(&path)?;
-    let roots = if platform::VIRTUAL_ROOT == Some(path.as_str()) {
+    let roots = if path == platform::VIRTUAL_ROOT {
         platform::volumes()
             .into_iter()
             .filter(|volume| volume.error.is_none())

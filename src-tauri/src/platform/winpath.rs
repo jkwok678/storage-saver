@@ -4,6 +4,10 @@ use super::FileKey;
 
 const VERBATIM: &str = r"\\?\";
 
+/// The shell takes paths up to `MAX_PATH`, which counts the null at the end, and rejects the
+/// `\\?\` form.
+const SHELL_LIMIT: usize = 260;
+
 /// Seconds from 1601-01-01, where FILETIME starts, to the Unix epoch.
 const FILETIME_UNIX_GAP: i64 = 11_644_473_600;
 
@@ -113,6 +117,22 @@ pub(crate) fn verbatim(path: &str) -> String {
     } else {
         format!("{VERBATIM}{path}")
     }
+}
+
+/// `path` in a form short enough for the shell, or `None` when there is none. `shorten` gives the
+/// 8.3 form of an existing path. Shortening only the parent is tried first, because the Recycle
+/// Bin then keeps the item's own name.
+pub(crate) fn shell_path(path: &str, shorten: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let fits = |path: &String| path.encode_utf16().count() < SHELL_LIMIT;
+    let plain = path.to_owned();
+    if fits(&plain) {
+        return Some(plain);
+    }
+    let (parent, name) = path.rsplit_once('\\')?;
+    shorten(parent)
+        .map(|parent| format!("{}\\{name}", parent.trim_end_matches('\\')))
+        .filter(fits)
+        .or_else(|| shorten(path).filter(fits))
 }
 
 pub(crate) fn is_drive_root(path: &str) -> bool {
@@ -275,6 +295,45 @@ mod tests {
         id[8..].copy_from_slice(&0x10u64.to_le_bytes());
         assert_eq!(fold_id(7, id), (7 ^ 0x10, 0x0102_0304_0506_0708));
         assert_ne!(fold_id(1, id), fold_id(2, id));
+    }
+
+    #[test]
+    fn shell_paths_shorten_only_as_much_as_needed() {
+        let deep = format!("C:\\{}", "d".repeat(250));
+        let path = format!("{deep}\\my file.txt");
+        let none = |_: &str| -> Option<String> { None };
+
+        assert_eq!(shell_path("C:\\a.txt", none).as_deref(), Some("C:\\a.txt"));
+        assert_eq!(shell_path(&path, none), None);
+        // A drive without short names answers with the long path.
+        assert_eq!(shell_path(&path, |path| Some(path.to_owned())), None);
+
+        let shorten_parent = |path: &str| (path == deep).then(|| "C:\\DDDDDD~1".to_owned());
+        assert_eq!(
+            shell_path(&path, shorten_parent).as_deref(),
+            Some("C:\\DDDDDD~1\\my file.txt")
+        );
+
+        // The name alone is too long to keep, so the whole path is shortened.
+        let long_name = format!("C:\\{}\\{}", "d".repeat(100), "n".repeat(255));
+        let shorten = |path: &str| {
+            Some(if path == long_name {
+                "C:\\DDDDDD~1\\NNNNNN~1".to_owned()
+            } else {
+                "C:\\DDDDDD~1".to_owned()
+            })
+        };
+        assert_eq!(
+            shell_path(&long_name, shorten).as_deref(),
+            Some("C:\\DDDDDD~1\\NNNNNN~1")
+        );
+    }
+
+    #[test]
+    fn shell_limit_counts_the_null() {
+        let path = |length: usize| format!("C:\\{}", "a".repeat(length - 3));
+        assert!(shell_path(&path(259), |_| None).is_some());
+        assert!(shell_path(&path(260), |_| None).is_none());
     }
 
     #[test]

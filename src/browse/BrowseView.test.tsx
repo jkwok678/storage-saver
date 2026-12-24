@@ -99,7 +99,7 @@ describe("BrowseView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(lastRequest()).toEqual({ path: "/Users", refresh: true });
     fireEvent.click(screen.getByRole("button", { name: "This Mac" }));
-    expect(onPathChange).toHaveBeenCalledWith("/");
+    expect(onPathChange).toHaveBeenCalledWith("");
   });
 
   it("shows scan progress, errors and empty folders", () => {

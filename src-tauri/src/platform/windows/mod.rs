@@ -28,9 +28,6 @@ pub(crate) use volumes::{volume_summary, volumes};
 /// caps command lines, and `.cmd` shims pass through cmd.exe.
 pub(crate) const PROMPT_VIA_STDIN: bool = true;
 
-/// The path that lists every volume instead of a folder.
-pub(crate) const VIRTUAL_ROOT: Option<&str> = Some("");
-
 pub(crate) const TRASH_NAME: &str = "Recycle Bin";
 
 /// A path as sent by the frontend, in the form the rest of the backend expects. The top level
@@ -217,7 +214,7 @@ const NOTABLE: &[(&str, &str, bool)] = &[
     ("SystemRoot", "SoftwareDistribution\\Download", false),
 ];
 
-/// Cleanup locations under the profile and the Windows folder.
+/// Cleanup locations under the profile and the Windows folder, and each drive's Recycle Bin.
 pub(crate) fn notable_locations() -> Vec<Notable> {
     NOTABLE
         .iter()
@@ -226,8 +223,10 @@ pub(crate) fn notable_locations() -> Vec<Notable> {
                 path: env_path(var)?.join(rel),
                 label: format!("%{var}%\\{rel}"),
                 measure,
+                bytes: None,
             })
         })
+        .chain(recycle::recycle_bins())
         .collect()
 }
 

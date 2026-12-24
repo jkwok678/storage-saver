@@ -6,12 +6,12 @@ use std::sync::atomic::AtomicU64 as StdAtomic;
 use super::directory::{scan_into, scan_virtual_root};
 use super::largest::{LargestScan, largest_walk};
 use super::listing::volume_entry;
-use super::snapshot::{ranked_folders, ranked_totals};
+use super::snapshot::{notable_item, ranked_folders, ranked_totals};
 use super::trash::move_into_trash;
 use super::tree::MeasureError;
 use super::walk::{measure_tree, walk_pool};
 use super::*;
-use crate::platform::{Volume, allocated_bytes};
+use crate::platform::{Notable, Volume, allocated_bytes};
 
 mod shared;
 

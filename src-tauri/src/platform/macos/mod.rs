@@ -2,29 +2,22 @@
 
 mod bulk;
 mod trash;
+mod volumes;
 
 use std::env;
-use std::ffi::CString;
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-use super::{Notable, Volume};
+use super::Notable;
+use crate::scan::ChildEntry;
 use crate::scan::tree::{DENIED, MeasureError, Trouble};
-use crate::scan::{ChildEntry, DiskSummary};
 
 pub(crate) use bulk::read_dir_bulk;
 pub(crate) use trash::{is_protected_path, move_to_trash, trash_dir_for};
-
-/// Stored trees are kept per volume. macOS has one.
-pub(crate) fn volume_slot(_path: &Path) -> usize {
-    0
-}
-
-/// The path that lists every volume instead of a folder. macOS has a single root.
-pub(crate) const VIRTUAL_ROOT: Option<&str> = None;
+pub(crate) use volumes::{is_volume_root, volume_slot, volume_summary, volumes};
 
 pub(crate) const TRASH_NAME: &str = "Trash";
 
@@ -53,10 +46,6 @@ pub(crate) fn path_starts_with(path: &Path, base: &Path) -> bool {
     path.starts_with(base)
 }
 
-pub(crate) fn is_volume_root(path: &Path) -> bool {
-    path == Path::new("/")
-}
-
 pub(crate) fn home_dir() -> Option<PathBuf> {
     env::var("HOME").ok().map(PathBuf::from)
 }
@@ -74,41 +63,6 @@ pub(crate) fn expand_path_prefix(path: &str) -> Option<String> {
 pub(crate) fn is_real_dir(metadata: &Metadata) -> bool {
     let file_type = metadata.file_type();
     file_type.is_dir() && !file_type.is_symlink()
-}
-
-pub(crate) fn volume_summary(_path: Option<&Path>) -> Result<DiskSummary, String> {
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    let path = CString::new("/").map_err(|err| err.to_string())?;
-    // SAFETY: stat is initialized by statfs before it is read, and the path is a valid C string.
-    let rc = unsafe { libc::statfs(path.as_ptr(), stat.as_mut_ptr()) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    // SAFETY: statfs returned success, so every field is initialized.
-    let stat = unsafe { stat.assume_init() };
-    let block = u64::from(stat.f_bsize);
-    let total = stat.f_blocks.saturating_mul(block);
-    let available = stat.f_bavail.saturating_mul(block);
-    let used = total.saturating_sub(available);
-    Ok(DiskSummary {
-        total,
-        available,
-        used,
-    })
-}
-
-pub(crate) fn volumes() -> Vec<Volume> {
-    let (total, available, error) = match volume_summary(None) {
-        Ok(summary) => (summary.total, summary.available, None),
-        Err(err) => (0, 0, Some(err)),
-    };
-    vec![Volume {
-        path: PathBuf::from("/"),
-        label: "Boot Disk".to_string(),
-        total,
-        available,
-        error,
-    }]
 }
 
 pub(crate) fn list_children(root: &Path) -> Result<Vec<ChildEntry>, String> {
@@ -175,15 +129,17 @@ pub(crate) fn list_children(root: &Path) -> Result<Vec<ChildEntry>, String> {
     Ok(children)
 }
 
-/// Other mounts that would count the same files twice, or that are not this boot disk.
+/// Other mounts that would count the same files twice, or that are not the boot disk.
 /// `/System/Volumes` repeats `/Users`, `/Applications`, and the rest through APFS firmlinks.
+/// Only `/Volumes` itself is left out, so a walk of the boot disk stops there while a drive
+/// mounted below it can be walked on its own.
 pub(crate) fn is_excluded(path: &Path) -> bool {
-    path.ancestors().any(|ancestor| {
-        ancestor == Path::new("/System/Volumes")
-            || ancestor == Path::new("/Volumes")
-            || ancestor == Path::new("/dev")
-            || ancestor == Path::new("/.vol")
-    })
+    path == Path::new("/Volumes")
+        || path.ancestors().any(|ancestor| {
+            ancestor == Path::new("/System/Volumes")
+                || ancestor == Path::new("/dev")
+                || ancestor == Path::new("/.vol")
+        })
 }
 
 /// Allocated space, in bytes. `st_blocks` is reported in 512-byte units.
@@ -227,6 +183,7 @@ pub(crate) fn notable_locations() -> Vec<Notable> {
                 | ".cargo/registry"
                 | ".cache"
         ),
+        bytes: None,
     })
     .collect()
 }

@@ -13,18 +13,19 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_ADDUNDORECORD,
     FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink,
-    IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
-    TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName, SHQUERYRBINFO,
+    SHQueryRecycleBinW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::core::{HRESULT, PCWSTR, Ref, implement};
 
+use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+use super::bulk::wide_path;
+use super::volumes::volumes;
+use crate::platform::Notable;
 use crate::platform::winpath::{self, ProtectedEnv};
 
-/// The shell parses paths only up to `MAX_PATH` and rejects `\\?\` verbatim paths, so longer
-/// paths cannot go through `SHCreateItemFromParsingName`.
-const MAX_PATH_UTF16: usize = 260;
-
-const TOO_LONG: &str = "This path is too long for the Recycle Bin. Move it in File Explorer.";
+const TOO_LONG: &str = "This path is too long for the Recycle Bin, so it was left in place. Try moving a folder above it instead.";
 const NOT_RECYCLABLE: &str = "This item can't go to the Recycle Bin (it may be turned off for this drive, or the item is too large for it), so it was left in place.";
 
 fn env_lower(name: &str) -> String {
@@ -62,6 +63,57 @@ pub(crate) fn trash_dir_for(target: &Path) -> Result<PathBuf, String> {
     )))
 }
 
+/// What the user's Recycle Bin holds on the drive at `root`. The shell answers for this user alone,
+/// where walking `$Recycle.Bin` would run into other users' folders.
+fn recycle_bin_bytes(root: &Path) -> Option<u64> {
+    let wide: Vec<u16> = root.to_str()?.encode_utf16().chain([0]).collect();
+    let mut info = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `wide` is null-terminated, and `info` carries its own size as the call requires.
+    unsafe { SHQueryRecycleBinW(PCWSTR(wide.as_ptr()), &mut info) }.ok()?;
+    u64::try_from(info.i64Size).ok()
+}
+
+/// The Recycle Bin of every fixed drive whose size the shell reports.
+pub(super) fn recycle_bins() -> Vec<Notable> {
+    volumes()
+        .into_iter()
+        .filter_map(|volume| {
+            Some(Notable {
+                bytes: Some(recycle_bin_bytes(&volume.path)?),
+                path: trash_dir_for(&volume.path).ok()?,
+                label: format!("Recycle Bin of {}", volume.label),
+                measure: false,
+            })
+        })
+        .collect()
+}
+
+/// The 8.3 form of an existing path. Drives can have short names turned off, and then parts of the
+/// path, or all of it, come back long.
+fn short_path(path: &str) -> Option<String> {
+    let wide = wide_path(Path::new(path)).ok()?;
+    let mut buffer = vec![0u16; wide.len().max(260)];
+    // The result can be longer than the input, and the call then returns the length it needs.
+    for _ in 0..2 {
+        // SAFETY: `wide` is null-terminated, and the length passed is the buffer's real length.
+        let length =
+            unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+                as usize;
+        if length == 0 {
+            return None;
+        }
+        if length < buffer.len() {
+            let short = String::from_utf16(&buffer[..length]).ok()?;
+            return winpath::normalize_exact(&short);
+        }
+        buffer.resize(length + 1, 0);
+    }
+    None
+}
+
 /// Recycle through `IFileOperation` with `FOFX_RECYCLEONDELETE`, which records where the item came
 /// from so "Restore" works. A progress sink refuses any delete the shell would not send to the
 /// Recycle Bin, so this never deletes for good.
@@ -70,10 +122,8 @@ pub(crate) fn move_to_trash(target: &Path, trash_dir: &Path) -> Result<(PathBuf,
         .to_str()
         .and_then(winpath::normalize_exact)
         .ok_or_else(|| "Unsupported path".to_string())?;
-    if plain.encode_utf16().count() >= MAX_PATH_UTF16 {
-        return Err(TOO_LONG.to_string());
-    }
-    let wide: Vec<u16> = plain.encode_utf16().chain([0]).collect();
+    let shell = winpath::shell_path(&plain, short_path).ok_or_else(|| TOO_LONG.to_string())?;
+    let wide: Vec<u16> = shell.encode_utf16().chain([0]).collect();
 
     // The shell wants COM, and COM state belongs to a thread, so it gets one of its own.
     let outcome = std::thread::spawn(move || shell_delete(&wide))
@@ -313,9 +363,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn long_paths_are_refused_before_reaching_the_shell() {
-        let target = PathBuf::from(format!("C:\\{}\\file.txt", "a".repeat(MAX_PATH_UTF16)));
+    fn long_paths_without_a_short_form_are_refused_before_reaching_the_shell() {
+        let target = PathBuf::from(format!("C:\\{}\\file.txt", "a".repeat(260)));
         let err = move_to_trash(&target, Path::new("C:\\$Recycle.Bin")).unwrap_err();
         assert_eq!(err, TOO_LONG);
+    }
+
+    /// A folder whose path is over the shell's limit, removed when dropped.
+    struct DeepDir {
+        base: PathBuf,
+        deep: PathBuf,
+    }
+
+    impl DeepDir {
+        fn new(name: &str) -> Self {
+            let base = env::temp_dir().join(format!("storage-saver-{name}-{}", std::process::id()));
+            let mut deep = base.clone();
+            for _ in 0..6 {
+                deep.push("a folder with a long name ".repeat(2).trim_end());
+            }
+            fs::create_dir_all(&deep).unwrap();
+            Self { base, deep }
+        }
+    }
+
+    impl Drop for DeepDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[test]
+    fn short_form_names_the_same_file() {
+        let dir = DeepDir::new("short");
+        let file = dir.deep.join("my file.txt");
+        fs::write(&file, b"same").unwrap();
+        let plain = file.to_str().and_then(winpath::normalize_exact).unwrap();
+        assert!(plain.encode_utf16().count() >= 260);
+        // Short names can be turned off for the drive, and then there is nothing to check.
+        if let Some(shell) = winpath::shell_path(&plain, short_path) {
+            assert!(shell.encode_utf16().count() < 260, "{shell}");
+            assert!(shell.ends_with("\\my file.txt"), "{shell}");
+            assert_eq!(fs::read(&shell).unwrap(), b"same");
+        }
+    }
+
+    /// Leaves a file in the real Recycle Bin, so run by hand: `cargo test -- --ignored recycled`.
+    #[test]
+    #[ignore]
+    fn long_path_is_recycled() {
+        let dir = DeepDir::new("recycle");
+        let file = dir.deep.join("storage-saver-test.txt");
+        fs::write(&file, b"test").unwrap();
+        let bin = trash_dir_for(&file).unwrap();
+        move_to_trash(&file, &bin).unwrap();
+        assert!(fs::symlink_metadata(&file).is_err());
+        assert!(dir.deep.exists());
     }
 }

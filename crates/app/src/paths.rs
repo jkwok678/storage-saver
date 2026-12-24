@@ -153,6 +153,38 @@ impl Os {
         }
     }
 
+    /// What Largest Files scans while `path` is being viewed. macOS asks before an app reads an
+    /// external drive, which can also be slow, so it scans only the drive in view.
+    pub fn largest_root(self, path: &str) -> String {
+        match self {
+            Self::Mac => self.volume_of(path),
+            Self::Windows => String::new(),
+        }
+    }
+
+    /// What a scan of `root` covers, as in "Scanning this Mac".
+    pub fn scan_target(self, root: &str) -> &str {
+        match (self, root) {
+            (Self::Mac, "" | "/") => "this Mac",
+            (Self::Mac, _) => root.trim_start_matches("/Volumes/"),
+            (Self::Windows, _) => "this PC",
+        }
+    }
+
+    pub fn file_manager(self) -> &'static str {
+        match self {
+            Self::Mac => "Finder",
+            Self::Windows => "File Explorer",
+        }
+    }
+
+    pub fn enter_key(self) -> &'static str {
+        match self {
+            Self::Mac => "Return",
+            Self::Windows => "Enter",
+        }
+    }
+
     pub fn settings_shortcut(self) -> &'static str {
         match self {
             Self::Mac => "⌘,",
@@ -333,5 +365,24 @@ mod tests {
             "Disk usage of My Drive"
         );
         assert_eq!(Os::Windows.disk_label("C:\\"), "Disk usage of C:");
+    }
+
+    #[test]
+    fn largest_files_covers_the_drive_in_view_or_the_whole_pc() {
+        for (os, path, root, target) in [
+            (Os::Mac, "", "", "this Mac"),
+            (Os::Mac, "/Users/me", "/", "this Mac"),
+            (
+                Os::Mac,
+                "/Volumes/My Drive/a",
+                "/Volumes/My Drive",
+                "My Drive",
+            ),
+            (Os::Windows, "", "", "this PC"),
+            (Os::Windows, "D:\\Games", "", "this PC"),
+        ] {
+            assert_eq!(os.largest_root(path), root, "{os:?} {path:?}");
+            assert_eq!(os.scan_target(root), target, "{os:?} {root:?}");
+        }
     }
 }

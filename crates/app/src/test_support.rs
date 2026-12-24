@@ -1,6 +1,7 @@
 //! A backend with fixed answers, and a window to test a view in.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{
@@ -26,6 +27,7 @@ pub struct FakeBackend {
     /// Folders scanned, and whether each was a refresh.
     pub scans: Mutex<Vec<(String, bool)>>,
     pub largest_scans: Mutex<Vec<String>>,
+    pub largest_stops: AtomicUsize,
     pub trashed: Mutex<Vec<String>>,
     pub queries: Mutex<Vec<AiQuery>>,
 }
@@ -101,7 +103,9 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
-    fn stop_largest_scan(&self) {}
+    fn stop_largest_scan(&self) {
+        self.largest_stops.fetch_add(1, Ordering::Relaxed);
+    }
 
     fn move_to_trash(&self, path: &str) -> Result<TrashOutcome, String> {
         self.trashed.lock().unwrap().push(path.into());

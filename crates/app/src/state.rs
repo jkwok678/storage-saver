@@ -19,12 +19,19 @@ pub enum AppEvent {
     Trashed(String),
 }
 
+/// Held while an item is being moved to the Trash.
+pub struct Moving(#[allow(dead_code, reason = "counted by AppState")] Arc<()>);
+
 pub struct AppState {
     backend: Arc<dyn Backend>,
     path: String,
     summary: Option<DiskSummary>,
     summary_error: Option<String>,
     summary_task: Task<()>,
+    /// Shared with every `Moving`.
+    moving: Arc<()>,
+    /// Whether an update is replacing the app.
+    installing: bool,
 }
 
 impl EventEmitter<AppEvent> for AppState {}
@@ -37,6 +44,8 @@ impl AppState {
             summary: None,
             summary_error: None,
             summary_task: Task::ready(()),
+            moving: Arc::new(()),
+            installing: false,
         };
         this.refresh_summary(cx);
         this
@@ -44,6 +53,22 @@ impl AppState {
 
     pub fn backend(&self) -> Arc<dyn Backend> {
         self.backend.clone()
+    }
+
+    /// Keep the result until the move has ended. `None` while an update is being installed, which
+    /// ends the app and could interrupt the move.
+    pub fn begin_move(&self) -> Option<Moving> {
+        (!self.installing).then(|| Moving(self.moving.clone()))
+    }
+
+    /// Blocks moves until `end_install`. False, and blocks nothing, while one is running.
+    pub fn begin_install(&mut self) -> bool {
+        self.installing = Arc::strong_count(&self.moving) == 1;
+        self.installing
+    }
+
+    pub fn end_install(&mut self) {
+        self.installing = false;
     }
 
     pub fn path(&self) -> &str {

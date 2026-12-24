@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 storage-saver-core = { path = "../core" }
 async-channel = "2"
+cargo-packager-updater = "0.2.3"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -15,6 +16,7 @@ serde_json = "1"
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",

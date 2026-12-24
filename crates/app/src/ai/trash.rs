@@ -81,14 +81,22 @@ impl Trash {
             return;
         }
         self.error = None;
-        let (backend, path) = (self.state.read(cx).backend(), card.path.clone());
-        let moved = cx.background_spawn(async move { backend.move_to_trash(&path) });
+        cx.notify();
+        let state = self.state.read(cx);
+        let (backend, path) = (state.backend(), card.path.clone());
+        let Some(moving) = state.begin_move() else {
+            self.error = Some((path, "An update is being installed.".into()));
+            return;
+        };
+        let moved = cx.background_spawn(async move {
+            let _moving = moving;
+            backend.move_to_trash(&path)
+        });
         let task = cx.spawn(async move |this, cx| {
             let moved = moved.await;
             this.update(cx, |this, cx| this.finish(moved, cx)).ok();
         });
         self.prompt = Some(Prompt::Moving(card.clone(), task));
-        cx.notify();
     }
 
     fn finish(&mut self, moved: Result<TrashOutcome, String>, cx: &mut Context<Self>) {

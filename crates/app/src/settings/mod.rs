@@ -1,4 +1,6 @@
-//! Settings: connecting the accounts the AI Advisor uses.
+//! Settings: connecting the accounts the AI Advisor uses, and updating the app.
+
+mod updates;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::live_region::LiveRegion;
@@ -12,18 +14,28 @@ use gpui_kit::{
 use crate::ai::{AiProviders, ProviderId, error_banner, style};
 use crate::paths::Os;
 use crate::theme::palette;
+use crate::updates::Updates;
 
 pub struct SettingsView {
     providers: Entity<AiProviders>,
+    updates: Entity<Updates>,
     _providers_changed: Subscription,
+    _updates_changed: Subscription,
 }
 
 impl SettingsView {
-    pub fn new(providers: Entity<AiProviders>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        providers: Entity<AiProviders>,
+        updates: Entity<Updates>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         providers.update(cx, |providers, cx| providers.refresh(cx));
         Self {
             _providers_changed: cx.observe(&providers, |_, _, cx| cx.notify()),
+            _updates_changed: cx.observe(&updates, |_, _, cx| cx.notify()),
             providers,
+            updates,
         }
     }
 
@@ -183,7 +195,8 @@ impl Render for SettingsView {
                                 .child(div().h(px(1.0)).bg(rgb(palette(cx).bar_border)))
                                 .child(second),
                         )
-                        .children(error.map(|error| error_banner(error, cx))),
+                        .children(error.map(|error| error_banner(error, cx)))
+                        .child(self.updates_section(cx)),
                 ),
             )
     }
@@ -191,6 +204,8 @@ impl Render for SettingsView {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use storage_saver_core::ai::AiProviderStatus;
@@ -198,9 +213,18 @@ mod tests {
     use super::*;
     use crate::ai::tests::provider;
     use crate::test_support::{FakeBackend, open_view};
+    use crate::updates::tests::FakeUpdates;
 
     fn open(
         providers: Vec<AiProviderStatus>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<SettingsView>, &mut VisualTestContext) {
+        open_with(providers, FakeUpdates::default(), cx)
+    }
+
+    pub fn open_with(
+        providers: Vec<AiProviderStatus>,
+        updates: FakeUpdates,
         cx: &mut TestAppContext,
     ) -> (Entity<SettingsView>, &mut VisualTestContext) {
         let backend = FakeBackend {
@@ -210,7 +234,8 @@ mod tests {
         open_view(backend, "/", cx, |state, window, cx| {
             let backend = state.read(cx).backend();
             let providers = cx.new(|_| AiProviders::new(backend));
-            SettingsView::new(providers, window, cx)
+            let updates = cx.new(|cx| Updates::new(Arc::new(updates), state, cx));
+            SettingsView::new(providers, updates, window, cx)
         })
     }
 
@@ -269,7 +294,7 @@ mod tests {
         assert_eq!(button("cursor", cx), None);
 
         view.update(cx, |view, cx| {
-            let backend = std::sync::Arc::new(FakeBackend::default());
+            let backend = Arc::new(FakeBackend::default());
             view.providers
                 .update(cx, |providers, _| *providers = AiProviders::new(backend));
             cx.notify();

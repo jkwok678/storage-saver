@@ -1,0 +1,139 @@
+name: Release
+
+# A tag such as v0.2.0 makes a draft release, which users see once it is published. Run by hand, it
+# only builds the packages. The README has the steps.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PACKAGER_VERSION: 0.11.8
+  UPDATE_KEY: crates/app/packaging/update-key.pub
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "storage-saver-gpui").version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but crates/app/Cargo.toml has $version"
+            exit 1
+          fi
+          if [ ! -s "$UPDATE_KEY" ]; then
+            echo "::error::$UPDATE_KEY is missing, so this version could never update itself"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            formats: app,dmg
+          - name: Windows
+            os: windows-latest
+            formats: nsis
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    # No build cache: what is released is built from the tag alone.
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --workspace --locked
+      - run: cargo install --locked --version "$CARGO_PACKAGER_VERSION" cargo-packager
+      - name: Build with the update key
+        run: |
+          STORAGE_SAVER_UPDATE_KEY=$(tr -d '\r\n' < "$UPDATE_KEY")
+          export STORAGE_SAVER_UPDATE_KEY
+          cargo build --release --locked -p storage-saver-gpui
+      - name: Package and sign
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_PRIVATE_KEY_PASSWORD }}
+          # Optional. Without them the app is signed ad hoc, as set in crates/app/Cargo.toml.
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
+            echo "::error::The UPDATE_PRIVATE_KEY secret is not set"
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = macOS ] && [ -n "$APPLE_CERTIFICATE" ]; then
+            sed -i '' "s/^signing-identity = .*/signing-identity = \"$APPLE_SIGNING_IDENTITY\"/" \
+              crates/app/Cargo.toml
+          else
+            # The packager takes an empty value for a certificate.
+            unset "${!APPLE_@}"
+          fi
+          cargo packager --release -p storage-saver-gpui --formats ${{ matrix.formats }}
+      # GitHub changes the spaces in the packager's names.
+      - name: Collect
+        run: |
+          mkdir upload
+          cd target/release/native
+          name="$GITHUB_WORKSPACE/upload/Storage-Saver-$VERSION"
+          if [ "$RUNNER_OS" = macOS ]; then
+            mv ./*.dmg "$name-macos-arm64.dmg"
+            mv ./*.app.tar.gz "$name-macos-arm64.app.tar.gz"
+            mv ./*.app.tar.gz.sig "$name-macos-arm64.app.tar.gz.sig"
+          else
+            mv ./*-setup.exe "$name-windows-x64-setup.exe"
+            mv ./*-setup.exe.sig "$name-windows-x64-setup.exe.sig"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: upload
+          if-no-files-found: error
+
+  draft:
+    name: Draft release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: upload
+          merge-multiple: true
+      # Also when run by hand, to check the signatures.
+      - run: |
+          .github/scripts/latest-json.sh "$VERSION" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION" "$UPDATE_KEY" \
+            "upload/Storage-Saver-$VERSION-macos-arm64.app.tar.gz" \
+            "upload/Storage-Saver-$VERSION-windows-x64-setup.exe" > latest.json
+          cat latest.json
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm upload/*.sig
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
+            --title "Storage Saver $VERSION" upload/* latest.json

@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use tauri::ipc::Channel;
-
 use super::listing::volume_listing;
 use super::lock;
 use super::tree::{MeasureError, Tree};
@@ -15,23 +13,15 @@ use super::walk::{LinkSet, measure_tree, worker_count};
 use super::{SCAN_GENERATION, cancel_if_current, scan_cancelled, stored_for};
 use crate::platform::{self, list_children};
 
-pub(super) async fn scan_directory(
-    path: String,
+pub(super) fn scan_directory(
+    path: &str,
     refresh: bool,
-    on_event: Channel<ScanEvent>,
+    on_event: impl FnMut(ScanEvent) -> bool,
 ) -> Result<(), String> {
-    // The walk is long. Run it off the UI thread so folder names and sizes can paint as they arrive.
-    match tauri::async_runtime::spawn_blocking(move || run_scan(path, refresh, on_event)).await {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-fn run_scan(path: String, refresh: bool, on_event: Channel<ScanEvent>) -> Result<(), String> {
     let generation = SCAN_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    let path = platform::normalize_input(&path)?;
+    let path = platform::normalize_input(path)?;
     if path == platform::VIRTUAL_ROOT {
-        scan_virtual_root(|event| on_event.send(event).is_ok());
+        scan_virtual_root(on_event);
         return Ok(());
     }
     let root = PathBuf::from(&path);
@@ -43,7 +33,7 @@ fn run_scan(path: String, refresh: bool, on_event: Channel<ScanEvent>) -> Result
         &root,
         refresh,
         Some(generation),
-        |event| on_event.send(event).is_ok(),
+        on_event,
     )
 }
 

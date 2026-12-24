@@ -3235,14 +3235,21 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 name = "storage-saver"
 version = "0.1.0"
 dependencies = [
+ "storage-saver-core",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+]
+
+[[package]]
+name = "storage-saver-core"
+version = "0.1.0"
+dependencies = [
  "dunce",
  "libc",
  "rayon",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-opener",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",

@@ -1,4 +1,4 @@
-//! Sizes, listings, and scan events sent to the frontend.
+//! Sizes, listings, and scan events sent to the UI.
 
 use serde::Serialize;
 
@@ -13,14 +13,14 @@ pub struct DiskSummary {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildEntry {
-    pub(crate) name: String,
-    pub(crate) path: String,
-    pub(crate) is_dir: bool,
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
     /// Known up front for files and stored folders. `None` until a walk measures the folder.
-    pub(crate) bytes: Option<u64>,
+    pub bytes: Option<u64>,
     /// Last modification time, in seconds since the Unix epoch.
-    pub(crate) modified: Option<u64>,
-    pub(crate) error: Option<String>,
+    pub modified: Option<u64>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

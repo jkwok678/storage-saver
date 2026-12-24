@@ -6,8 +6,6 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tauri::ipc::Channel;
-
 use super::cli::{command_with_env, find_binary};
 use super::invocation::{
     CursorHome, PromptMode, TempPromptFile, claude_invocation, cursor_invocation, feed_stdin,
@@ -17,41 +15,13 @@ use super::provider::{CLAUDE_EFFORTS, is_model_id};
 use super::recommend::{extract_recommendations, resolve_recommendations};
 use super::safety::{claude_settings, cursor_config};
 use super::stream::{JsonStream, visible_streaming_prefix};
-use super::types::{AiQueryEvent, ChatTurn};
+use super::types::{AiQuery, AiQueryEvent};
 use crate::{platform, scan};
 
 static AI_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RUNNING_CHILD: Mutex<Option<platform::ChildHandle>> = Mutex::new(None);
 
-pub(super) async fn query_ai(
-    provider: String,
-    prompt: String,
-    current_path: Option<String>,
-    history: Vec<ChatTurn>,
-    model: Option<String>,
-    effort: Option<String>,
-    on_event: Channel<AiQueryEvent>,
-) -> Result<(), String> {
-    let current_path = current_path.and_then(|path| platform::normalize_input(&path).ok());
-    match tauri::async_runtime::spawn_blocking(move || {
-        run_ai_query(
-            &provider,
-            &prompt,
-            current_path.as_deref(),
-            &history,
-            model.as_deref(),
-            effort.as_deref(),
-            on_event,
-        )
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(err) => Err(err.to_string()),
-    }
-}
-
-pub(super) fn stop_ai_query() {
+pub fn stop_ai_query() {
     AI_GENERATION.fetch_add(1, Ordering::AcqRel);
     kill_running_child();
 }
@@ -73,22 +43,21 @@ fn clear_running_child(handle: &platform::ChildHandle) {
     }
 }
 
-fn run_ai_query(
-    provider: &str,
-    user_prompt: &str,
-    current_path: Option<&str>,
-    history: &[ChatTurn],
-    model: Option<&str>,
-    effort: Option<&str>,
-    on_event: Channel<AiQueryEvent>,
-) -> Result<(), String> {
-    let model = model.filter(|m| !m.is_empty());
+/// Ask the advisor and wait for the whole reply, passing each piece to `on_event` as it streams.
+pub fn query_ai(query: &AiQuery, on_event: impl Fn(AiQueryEvent)) -> Result<(), String> {
+    let provider = query.provider.as_str();
+    let current_path = query
+        .current_path
+        .as_deref()
+        .and_then(|path| platform::normalize_input(path).ok());
+    let current_path = current_path.as_deref();
+    let model = query.model.as_deref().filter(|m| !m.is_empty());
     if let Some(model) = model
         && !is_model_id(model)
     {
         return Err(format!("Unknown model: {model}"));
     }
-    let effort = effort.filter(|e| !e.is_empty());
+    let effort = query.effort.as_deref().filter(|e| !e.is_empty());
     if let Some(effort) = effort
         && !CLAUDE_EFFORTS.contains(&effort)
     {
@@ -100,7 +69,7 @@ fn run_ai_query(
 
     let cancelled = || AI_GENERATION.load(Ordering::Acquire) != generation;
 
-    let _ = on_event.send(AiQueryEvent::Status {
+    on_event(AiQueryEvent::Status {
         message: "Gathering scanned storage data…".into(),
     });
 
@@ -110,7 +79,7 @@ fn run_ai_query(
     }
 
     let system_context = build_system_instructions(&snapshot);
-    let conversation_prompt = build_conversation_prompt(user_prompt, history);
+    let conversation_prompt = build_conversation_prompt(&query.prompt, &query.history);
 
     let home_dir = platform::home_dir()
         .map(|home| home.to_string_lossy().into_owned())
@@ -127,7 +96,7 @@ fn run_ai_query(
             let binary = find_binary(&["claude"]).ok_or_else(|| {
                 "Claude Code CLI (`claude`) was not found. Install Claude Code first.".to_string()
             })?;
-            let _ = on_event.send(AiQueryEvent::Status {
+            on_event(AiQueryEvent::Status {
                 message: "Querying Claude Code…".into(),
             });
             let mut c = command_with_env(&binary);
@@ -165,7 +134,7 @@ fn run_ai_query(
             let binary = find_binary(&["cursor-agent", "agent"]).ok_or_else(|| {
                 "Cursor CLI (`cursor-agent`) was not found. Install Cursor CLI first.".to_string()
             })?;
-            let _ = on_event.send(AiQueryEvent::Status {
+            on_event(AiQueryEvent::Status {
                 message: "Querying Cursor Agent…".into(),
             });
             let combined = format!("{system_context}\n\n---\n\n{conversation_prompt}");
@@ -244,7 +213,7 @@ fn run_ai_query(
             continue;
         }
         let visible = visible_streaming_prefix(&stream.text);
-        let _ = on_event.send(AiQueryEvent::Chunk {
+        on_event(AiQueryEvent::Chunk {
             text: visible.to_string(),
         });
     }
@@ -293,7 +262,7 @@ fn run_ai_query(
         _ => stream.text,
     };
 
-    let _ = on_event.send(AiQueryEvent::Status {
+    on_event(AiQueryEvent::Status {
         message: "Verifying recommended paths on disk…".into(),
     });
 
@@ -303,7 +272,7 @@ fn run_ai_query(
         return Ok(());
     }
 
-    let _ = on_event.send(AiQueryEvent::Done {
+    on_event(AiQueryEvent::Done {
         answer,
         recommendations,
     });

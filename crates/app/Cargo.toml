@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 storage-saver-core = { path = "../core" }
 async-channel = "2"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 jiff = "0.2"
 # Brings the matching GPUI, which is pre-1.0 and breaks its API between releases.
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }

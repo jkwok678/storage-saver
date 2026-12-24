@@ -8128,6 +8128,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui-kit",
+ "icu_normalizer",
  "jiff 0.2.38",
  "storage-saver-core",
 ]

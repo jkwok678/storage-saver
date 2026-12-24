@@ -12,7 +12,7 @@ use super::bulk::{BulkEntry, read_dir_bulk};
 use super::directory::scan_into;
 use super::largest::{LargestScan, largest_walk};
 use super::listing::{allocated_bytes, is_excluded, is_real_dir, list_children, read_disk_summary};
-use super::snapshot::ranked_folders;
+use super::snapshot::{ranked_folders, top_folders};
 use super::trash::move_into_trash;
 use super::tree::MeasureError;
 use super::walk::{measure_tree, walk_pool};
@@ -634,6 +634,27 @@ fn protected_paths_cannot_be_trashed() {
         &Path::new(&home).join("Library/Keychains")
     ));
     assert!(!is_protected_path(&Path::new(&home).join("Library/Caches")));
+    assert!(is_protected_path(&Path::new(&home).join(".ssh")));
+    assert!(is_protected_path(&Path::new(&home).join(".SSH/id_ed25519")));
+    assert!(!is_protected_path(&Path::new(&home).join(".ssh-backup")));
+}
+
+#[test]
+fn top_folders_leave_out_wrappers_of_one_big_folder() {
+    let mut tree = Tree::new(PathBuf::from("/"));
+    let users = tree.add_child(0, "Users".into());
+    let me = tree.add_child(users, "me".into());
+    for (name, own) in [("Movies", 600), ("Library", 400)] {
+        let id = tree.add_child(me, name.into());
+        tree.nodes[id as usize].own = own;
+    }
+    tree.roll_up();
+    let top = top_folders(&tree, 10);
+    let paths: Vec<&str> = top.iter().map(|item| item.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/Users/me", "/Users/me/Movies", "/Users/me/Library"]
+    );
 }
 
 #[test]
@@ -677,7 +698,7 @@ fn ranked_folders_keep_the_largest_in_order() {
         tree.nodes[id as usize].own = own;
     }
     tree.roll_up();
-    let top = ranked_folders(&tree, 2, 10, |node| node.own);
+    let top = ranked_folders(&tree, 2, 10, |id| tree.nodes[id as usize].own);
     let paths: Vec<&str> = top.iter().map(|item| item.path.as_str()).collect();
     assert_eq!(paths, ["/data/f1", "/data/f3"]);
 }

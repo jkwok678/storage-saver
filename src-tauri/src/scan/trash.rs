@@ -12,6 +12,25 @@ use super::types::{LargestFile, TrashOutcome};
 use super::walk::measure_tree;
 use super::{STORED, STORED_LARGEST};
 
+/// Keys and sign-ins under the home folder. Neither these nor anything inside them may be trashed,
+/// and the advisor may not read them.
+pub const CREDENTIAL_PATHS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".config/gcloud",
+    ".config/gh",
+    ".docker/config.json",
+    ".password-store",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    "Library/Keychains",
+];
+
 pub fn is_protected_path(path: &Path) -> bool {
     // APFS ignores case by default, so `/system` and `~/library` name the protected folders too.
     let path = &lowercase(path);
@@ -46,6 +65,12 @@ pub fn is_protected_path(path: &Path) -> bool {
     if let Ok(home) = std::env::var("HOME") {
         let home_path = lowercase(Path::new(&home));
         if *path == home_path {
+            return true;
+        }
+        if CREDENTIAL_PATHS
+            .iter()
+            .any(|rel| path.starts_with(home_path.join(rel.to_lowercase())))
+        {
             return true;
         }
         for top in [

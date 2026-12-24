@@ -111,6 +111,6 @@ pub(super) fn allocated_bytes(metadata: &fs::Metadata) -> u64 {
     metadata.blocks().saturating_mul(512)
 }
 
-fn modified_secs(metadata: &fs::Metadata) -> Option<u64> {
+pub(super) fn modified_secs(metadata: &fs::Metadata) -> Option<u64> {
     u64::try_from(metadata.mtime()).ok()
 }

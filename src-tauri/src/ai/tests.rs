@@ -1,7 +1,12 @@
+use std::path::Path;
+
+use super::prompt::{age, build_system_instructions};
 use super::provider::{extract_json_object, is_model_id, parse_cursor_models};
 use super::recommend::{RawRecommendation, extract_recommendations, resolve_recommendations};
+use super::safety::{claude_settings, matches_safe_rule};
 use super::stream::{JsonStream, visible_streaming_prefix};
 use super::types::AiModel;
+use crate::scan::{SnapshotItem, StorageSnapshot};
 
 #[test]
 fn parses_cursor_model_list() {
@@ -162,4 +167,108 @@ fn drops_protected_and_parent_dir_recommendations() {
         &|| false,
     );
     assert!(recs.is_empty(), "{recs:?}");
+}
+
+#[test]
+fn only_known_caches_and_logs_count_as_safe() {
+    let safe =
+        |rel: &str| matches_safe_rule(&Path::new("/Users/me").join(rel), Path::new("/Users/me"));
+    for rel in [
+        "Library/Caches/com.example.app",
+        "library/caches/Homebrew",
+        "Library/Logs/old.log",
+        "Library/Developer/Xcode/DerivedData",
+        "Library/Developer/Xcode/DerivedData/App-abc",
+        ".npm/_cacache",
+        "Library/Containers/com.example.app/Data/Library/Caches/images",
+    ] {
+        assert!(safe(rel), "{rel}");
+    }
+    for rel in [
+        "",
+        "Library/Caches",
+        "Library/CachesBackup/a",
+        "Library/Containers/com.example.app/Data/Documents",
+        ".cache/huggingface/hub",
+        ".ssh",
+        "Documents/taxes.pdf",
+    ] {
+        assert!(!safe(rel), "{rel}");
+    }
+    assert!(!matches_safe_rule(
+        Path::new("/Users/other/Library/Caches/a"),
+        Path::new("/Users/me")
+    ));
+}
+
+#[test]
+fn downgrades_safe_labels_the_app_does_not_recognise() {
+    let recs = resolve_recommendations(
+        vec![RawRecommendation {
+            path: "/tmp/storage-saver-not-a-cache".into(),
+            safety: "safe".into(),
+            reason: String::new(),
+        }],
+        &|| false,
+    );
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].safety, "caution");
+}
+
+#[test]
+fn claude_may_not_read_credentials() {
+    let settings: serde_json::Value = serde_json::from_str(&claude_settings("/Users/me")).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.iter().any(|rule| rule == "Read(//Users/me/.ssh/**)"));
+    assert!(deny.iter().any(|rule| rule == "Read(//Users/me/.netrc)"));
+}
+
+fn empty_snapshot() -> StorageSnapshot {
+    StorageSnapshot {
+        disk: None,
+        current_path: None,
+        current_items: Vec::new(),
+        current_unmeasured: 0,
+        scanned_root: None,
+        top_folders: Vec::new(),
+        dense_folders: Vec::new(),
+        largest_files: Vec::new(),
+        notable_locations: Vec::new(),
+    }
+}
+
+#[test]
+fn prompt_says_what_has_not_been_scanned() {
+    let mut snapshot = empty_snapshot();
+    let prompt = build_system_instructions(&snapshot);
+    assert!(prompt.contains("No folder scan has finished"));
+    assert!(prompt.contains("Largest Files scan has not been run"));
+
+    snapshot.scanned_root = Some("/Users/me".into());
+    snapshot.largest_files.push(SnapshotItem {
+        path: "/Users/me/old.dmg".into(),
+        name: "old.dmg".into(),
+        is_dir: false,
+        bytes: 1024 * 1024,
+        own_bytes: 1024 * 1024,
+        modified: Some(0),
+    });
+    let prompt = build_system_instructions(&snapshot);
+    assert!(prompt.contains("cover only /Users/me."));
+    assert!(!prompt.contains("Largest Files scan has not been run"));
+    assert!(prompt.contains("/Users/me/old.dmg (1.0 MB, modified "));
+    assert!(prompt.contains("years ago)"));
+
+    snapshot.scanned_root = Some("/".into());
+    assert!(!build_system_instructions(&snapshot).contains("cover only"));
+}
+
+#[test]
+fn ages_read_naturally() {
+    let days = |n: u64| age(n * 86_400);
+    assert_eq!(days(0), "within the last day");
+    assert_eq!(days(1), "1 day ago");
+    assert_eq!(days(59), "59 days ago");
+    assert_eq!(days(90), "3 months ago");
+    assert_eq!(days(800), "2 years ago");
 }

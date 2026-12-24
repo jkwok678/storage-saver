@@ -5,6 +5,7 @@ mod prompt;
 mod provider;
 mod query;
 mod recommend;
+mod safety;
 mod stream;
 mod types;
 

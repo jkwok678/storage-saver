@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::directory::fill_stored_sizes;
-use super::listing::{allocated_bytes, is_real_dir, list_children, read_disk_summary};
+use super::listing::{
+    allocated_bytes, is_real_dir, list_children, modified_secs, read_disk_summary,
+};
 use super::lock;
-use super::tree::{Node, Tree};
+use super::tree::Tree;
 use super::types::{SnapshotItem, StorageSnapshot};
 use super::walk::measure_tree;
 use super::{STORED, STORED_LARGEST};
@@ -20,6 +22,7 @@ pub fn storage_snapshot(current_path: Option<&str>) -> StorageSnapshot {
     let current_path_str = current_path.map(ToOwned::to_owned);
 
     let mut current_items = Vec::new();
+    let mut current_unmeasured = 0;
     if let Some(dir_str) = current_path {
         let dir = Path::new(dir_str);
         if let Ok(mut children) = list_children(dir) {
@@ -32,7 +35,10 @@ pub fn storage_snapshot(current_path: Option<&str>) -> StorageSnapshot {
                         is_dir: child.is_dir,
                         bytes,
                         own_bytes: if child.is_dir { 0 } else { bytes },
+                        modified: child.modified,
                     });
+                } else {
+                    current_unmeasured += 1;
                 }
             }
             current_items.sort_by_key(|item| Reverse(item.bytes));
@@ -40,19 +46,38 @@ pub fn storage_snapshot(current_path: Option<&str>) -> StorageSnapshot {
         }
     }
 
-    let (top_folders, dense_folders) = {
+    let (scanned_root, mut top_folders, mut dense_folders) = {
         let guard = lock(&STORED);
         match guard.as_ref() {
             Some(tree) => (
-                ranked_folders(tree, 40, 0, |node| node.total),
-                ranked_folders(tree, 25, 10 * 1024 * 1024, |node| node.own),
+                Some(tree.root.to_string_lossy().into_owned()),
+                top_folders(tree, 40),
+                ranked_folders(tree, 25, 10 * 1024 * 1024, |id| tree.nodes[id as usize].own),
             ),
-            None => (Vec::new(), Vec::new()),
+            None => (None, Vec::new(), Vec::new()),
         }
     };
 
-    let mut largest_files = lock(&STORED_LARGEST).clone();
-    largest_files.truncate(40);
+    let mut largest_files: Vec<SnapshotItem> = lock(&STORED_LARGEST)
+        .iter()
+        .take(40)
+        .map(|file| SnapshotItem {
+            path: file.path.clone(),
+            name: file.name.clone(),
+            is_dir: false,
+            bytes: file.bytes,
+            own_bytes: file.bytes,
+            modified: None,
+        })
+        .collect();
+    // Read once the locks are released, so a slow disk does not hold up a scan.
+    for item in top_folders
+        .iter_mut()
+        .chain(&mut dense_folders)
+        .chain(&mut largest_files)
+    {
+        item.modified = modified_at(Path::new(&item.path));
+    }
 
     let mut notable_locations = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
@@ -108,6 +133,7 @@ pub fn storage_snapshot(current_path: Option<&str>) -> StorageSnapshot {
                     is_dir: true,
                     bytes,
                     own_bytes: 0,
+                    modified: modified_at(&candidate),
                 });
             }
         }
@@ -118,11 +144,28 @@ pub fn storage_snapshot(current_path: Option<&str>) -> StorageSnapshot {
         disk,
         current_path: current_path_str,
         current_items,
+        current_unmeasured,
+        scanned_root,
         top_folders,
         dense_folders,
         largest_files,
         notable_locations,
     }
+}
+
+fn modified_at(path: &Path) -> Option<u64> {
+    modified_secs(&fs::symlink_metadata(path).ok()?)
+}
+
+/// The `limit` largest folders by total, leaving out those that only wrap one big subfolder.
+/// `/Users` and `/Users/me` would otherwise take up places while saying nothing new.
+pub(super) fn top_folders(tree: &Tree, limit: usize) -> Vec<SnapshotItem> {
+    let largest_child = tree.largest_child_totals();
+    ranked_folders(tree, limit, 0, |id| {
+        let total = tree.nodes[id as usize].total;
+        let is_wrapper = largest_child[id as usize] > total / 10 * 9;
+        if is_wrapper { 0 } else { total }
+    })
 }
 
 /// The `limit` folders with the most `key` bytes above `min`. A whole-disk tree holds millions of
@@ -131,13 +174,13 @@ pub(super) fn ranked_folders(
     tree: &Tree,
     limit: usize,
     min: u64,
-    key: impl Fn(&Node) -> u64,
+    key: impl Fn(u32) -> u64,
 ) -> Vec<SnapshotItem> {
     let skip_root = tree.root == Path::new("/");
     let mut ids: Vec<u32> = (0..tree.nodes.len() as u32)
-        .filter(|&id| !(id == 0 && skip_root) && key(&tree.nodes[id as usize]) > min)
+        .filter(|&id| !(id == 0 && skip_root) && key(id) > min)
         .collect();
-    let by_size = |id: &u32| Reverse(key(&tree.nodes[*id as usize]));
+    let by_size = |id: &u32| Reverse(key(*id));
     if ids.len() > limit {
         ids.select_nth_unstable_by_key(limit, by_size);
         ids.truncate(limit);
@@ -160,6 +203,7 @@ pub(super) fn ranked_folders(
                 is_dir: true,
                 bytes: node.total,
                 own_bytes: node.own,
+                modified: None,
             }
         })
         .collect()

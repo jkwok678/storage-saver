@@ -13,6 +13,7 @@ use super::cli::{command_with_env, find_binary};
 use super::prompt::{build_conversation_prompt, build_system_instructions};
 use super::provider::{CLAUDE_EFFORTS, is_model_id};
 use super::recommend::{extract_recommendations, resolve_recommendations};
+use super::safety::claude_settings;
 use super::stream::{JsonStream, visible_streaming_prefix};
 use super::types::{AiQueryEvent, ChatTurn};
 use crate::scan;
@@ -135,6 +136,10 @@ fn run_ai_query(
                 "--verbose",
                 "--include-partial-messages",
                 "--no-session-persistence",
+                // The user's own setup would bring in CLAUDE.md, hooks, and MCP tools such as mail.
+                "--safe-mode",
+                "--settings",
+                &claude_settings(&home_dir),
                 "--tools",
                 "Read,Glob,Grep",
                 "--allowedTools",

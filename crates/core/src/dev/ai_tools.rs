@@ -831,7 +831,7 @@ mod tests {
     fn claude_rules_protect_memory_and_emit_summary() {
         let root = make_temp_root("claude");
         let claude = root.join(".claude");
-        let proj = claude.join("projects/-Users-alice-demo");
+        let proj = claude.join("projects").join("-Users-alice-demo");
         fs::create_dir_all(claude.join("cache")).unwrap();
         fs::create_dir_all(claude.join("debug")).unwrap();
         fs::create_dir_all(claude.join("paste-cache")).unwrap();
@@ -841,7 +841,7 @@ mod tests {
         fs::create_dir_all(proj.join("old-sess")).unwrap();
         fs::write(proj.join("old-sess.jsonl"), b"{}").unwrap();
         fs::write(proj.join("MEMORY.md"), b"mem").unwrap();
-        fs::write(claude.join("file-history/fh1"), b"snap").unwrap();
+        fs::write(claude.join("file-history").join("fh1"), b"snap").unwrap();
 
         let now = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -860,7 +860,7 @@ mod tests {
         assert!(has_path(&claude.join("paste-cache")));
         assert!(has_path(&proj.join("old-sess.jsonl")));
         assert!(has_path(&proj.join("old-sess")));
-        assert!(has_path(&claude.join("file-history/fh1")));
+        assert!(has_path(&claude.join("file-history").join("fh1")));
 
         // Never offer memory, MEMORY.md, or the project directory itself.
         assert!(!has_path(&proj.join("memory")));
@@ -891,7 +891,7 @@ mod tests {
     #[test]
     fn rotated_logs_never_offer_newest_file() {
         let root = make_temp_root("logs");
-        let logs = root.join(".t3/userdata/logs");
+        let logs = root.join(".t3").join("userdata").join("logs");
         fs::create_dir_all(&logs).unwrap();
         let old_log = logs.join("old.log");
         let new_log = logs.join("current.log");

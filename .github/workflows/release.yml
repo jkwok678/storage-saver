@@ -20,7 +20,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 |
@@ -55,7 +55,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     # No build cache: what is released is built from the tag alone.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install
       - run: cargo test --workspace --locked
       - run: cargo install --locked --version "$CARGO_PACKAGER_VERSION" cargo-packager
@@ -102,7 +102,7 @@ jobs:
             mv ./*-setup.exe "$name-windows-x64-setup.exe"
             mv ./*-setup.exe.sig "$name-windows-x64-setup.exe.sig"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.name }}
           path: upload
@@ -117,8 +117,8 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: upload

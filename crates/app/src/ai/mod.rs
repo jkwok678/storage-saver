@@ -6,7 +6,6 @@ mod composer;
 mod markdown;
 mod message;
 mod models;
-mod old_prefs;
 mod panel;
 mod picker;
 mod prefs;

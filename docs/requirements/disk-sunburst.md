@@ -1,7 +1,7 @@
 # Disk Sunburst View — Requirements
 
 **Feature slug:** `disk-sunburst`  
-**Status:** Draft — awaiting implementation design  
+**Status:** Implemented (Rust / GPUI)  
 **Date:** 2026-10-22
 
 ---
@@ -48,8 +48,8 @@ arc length is proportional to bytes, without visiting every folder manually.
 
 ## Functional requirements
 
-**FR-1** The app MUST add a "Disk Map" entry to the top-level view navigation (the `VIEWS` array in
-`App.tsx`), making it a first-class peer of Browse and Largest Files.
+**FR-1** The app MUST add a "Disk Map" entry to the top-level view navigation, making it a
+first-class peer of Browse and Largest Files.
 
 **FR-2** The Disk Map view MUST display a sunburst (radial concentric-ring) chart in which:
 - The innermost ring (ring 0) represents the direct children of the current root path.
@@ -62,12 +62,11 @@ folder always gets the same hue across navigations and reloads.
 
 **FR-4** Hovering a segment MUST display a tooltip showing, at minimum:
 - The folder name.
-- Its total size in human-readable form (using the existing `formatBytes` utility from
-  `src/shared/format.ts`).
+- Its total size in human-readable form (using `format_bytes` from `crates/app/src/format.rs`).
 - Its percentage of its parent segment's size, rounded to one decimal place (e.g. `14.3%`).
 
 **FR-5** Clicking a folder segment MUST set that folder as the new chart root and update the shared
-`browsePath` state in `App.tsx` (so that switching to Browse immediately shows that folder).
+browse path state (so that switching to Browse immediately shows that folder).
 
 **FR-6** The view MUST display a breadcrumb above or beside the chart showing the path from the
 initial root down to the current chart root, using the same path components as the existing
@@ -96,10 +95,10 @@ user understands the data is incomplete.
 Refresh button in BrowseView.
 
 **FR-12** If the user switches from Browse to Disk Map (or vice versa), the current path MUST be
-preserved — both views share `browsePath` from `App.tsx`.
+preserved — both views share the same current path in app state.
 
-**FR-13** The chart MUST expose its current root path to the AI Advisor via the existing
-`currentPath` prop already passed to `AiAdvisorPanel` in `App.tsx`.
+**FR-13** The chart MUST expose its current root path to the AI Advisor via the shared current path
+state.
 
 **FR-14** The chart MUST be keyboard-navigable: segments MUST be focusable and MUST respond to
 Enter/Space to trigger the same zoom behavior as a click.
@@ -111,71 +110,66 @@ Enter/Space to trigger the same zoom behavior as a click.
 
 ## Non-functional requirements
 
-**NFR-1** The chart MUST render at least 30 fps during hover and zoom transitions on a 2021 M1
-MacBook Pro running macOS 14 (Sonoma). SVG rendering with CSS transitions is acceptable; a canvas
-fallback is not required.
+**NFR-1** The chart MUST render smoothly (at least 30 fps) during hover and zoom interactions on a
+2021 M1 MacBook Pro running macOS 14 (Sonoma).
 
 **NFR-2** Building the chart data structure from an already-completed scan result (a flat list of
-`Entry` objects from `useDirectoryScan`) MUST complete in under **50 ms** for a directory
-containing up to 10,000 children at any single level.
+`ChildEntry` items) MUST complete in under **50 ms** for a directory containing up to 10,000
+children at any single level.
 
-**NFR-3** The view MUST NOT initiate a new Tauri IPC call to scan folders the backend `STORED` tree
-already knows about. It MAY call `scan_directory` for a path that is not yet in cache (same rule
-as BrowseView).
+**NFR-3** The view MUST NOT initiate a scan for folders the core `STORED` tree already knows about.
+It MAY call `scan_directory` for a path that is not yet in cache (same rule as Browse).
 
-**NFR-4** The chart MUST correctly handle macOS light and dark mode by reading CSS custom properties
-or `prefers-color-scheme`, matching the patterns in `App.css`.
+**NFR-4** The chart MUST correctly handle system light and dark mode via the GPUI theme colors.
 
-**NFR-5** The chart SVG element MUST have `role="img"` and an `aria-label` summarising the chart
-root and total size, so screen-reader users receive a meaningful description.
+**NFR-5** The chart MUST expose an accessible summary label describing the chart root and total
+size.
 
-**NFR-6** The implementation MUST NOT introduce any new Rust Tauri commands — the sunburst MUST be
-driven entirely from data already exposed by `scan_directory` (Channel-streamed `ScanEvent`). If
-hierarchical data beyond one level is needed, the frontend MUST request child levels iteratively
-using existing `scan_directory` calls.
+**NFR-6** The implementation MUST NOT introduce a new multi-level scan API in `crates/core` — the
+sunburst MUST be driven entirely from data already exposed by `scan_directory` (streamed
+`ScanEvent`s). If hierarchical data beyond one level is needed, the view MUST request child levels
+iteratively using existing `scan_directory` calls.
 
 **NFR-7** The initial render of the chart (first paint showing at least the innermost ring) MUST
-occur within **200 ms** of the first `ScanEvent { event: "started" }` message being received on the
-frontend.
+occur within **200 ms** of the first `ScanEvent::Started` message being received.
 
 ---
 
 ## Edge cases and error states
 
-**EC-1 Permission denied** — If `scan_directory` returns a `scanError`, the chart MUST display the
-error string in place of the chart, styled with the `.error` CSS class already used across the app.
+**EC-1 Permission denied** — If `scan_directory` returns an error, the chart MUST display the
+error string in place of the chart, styled with the app's error theme color.
 
 **EC-2 Empty folder** — If the scanned directory has zero children, the chart center MUST display
 "This folder is empty." instead of arcs.
 
-**EC-3 Single large file** — If the folder contains files but no subdirectories (all entries have
-`isDir: false`), the innermost ring MUST still render correctly, representing the aggregate file
-content of the folder as a single unlabelled arc (files have no children to drill into).
+**EC-3 Single large file** — If the folder contains files but no subdirectories (all entries are
+files), the innermost ring MUST still render correctly, representing the aggregate file content of
+the folder as a single unlabelled arc (files have no children to drill into).
 
-**EC-4 Scan still in progress** — Arcs that do not yet have a size (`bytes === null`) MUST be
+**EC-4 Scan still in progress** — Arcs that do not yet have a size (`bytes` is `None`) MUST be
 rendered in a pending state (see FR-10). As sizes stream in, the chart MUST update in place without
-a full re-render flash; animation-frame batching (like `batchSizeUpdates` in `useDirectoryScan.ts`)
-MUST be applied.
+a full re-render flash; event batching in `FolderScan` MUST be applied.
 
 **EC-5 One segment dominates** — A folder that is 99%+ of the parent MUST still render as a full
 arc without layout overflow or clipping.
 
-**EC-6 Total bytes = 0** — If all children have `bytes === 0` or `null`, no division-by-zero error
+**EC-6 Total bytes = 0** — If all children have `bytes == 0` or `None`, no division-by-zero error
 MUST occur; the chart MUST show a uniform placeholder ring or the empty-folder message.
 
-**EC-7 Disk summary unavailable** — If `useDiskSummary` has not yet resolved (summary is `null`),
-the "Free space" arc (FR-7) MUST be omitted rather than showing 0 B or NaN.
+**EC-7 Disk summary unavailable** — If available disk space is not yet known (`None`), the "Free
+space" arc (FR-7) MUST be omitted rather than showing 0 B or NaN.
 
-**EC-8 Running outside Tauri** — If `runningInApp()` returns `false` (e.g. browser dev mode), the
-view MUST display "Open Storage Saver to read this disk." consistent with other views.
+**EC-8 Non-volume or unavailable root** — If volume space metadata is unavailable, omit the free
+space arc rather than failing the view.
 
-**EC-9 Very deep nesting** — Paths deeper than 5 levels below the current chart root MUST NOT be
-rendered (depth is capped per the scope constraint); their bytes contribute to their outermost
+**EC-9 Very deep nesting** — Paths deeper than the ring limit below the current chart root MUST NOT
+be rendered (depth is capped per the scope constraint); their bytes contribute to their outermost
 visible ancestor.
 
-**EC-10 Rapid path changes** — If the user clicks multiple segments faster than the backend can
+**EC-10 Rapid path changes** — If the user clicks multiple segments faster than the scanner can
 respond, only the most recent `scan_directory` invocation's results MUST be displayed; stale
-in-flight scans MUST be cancelled via the generation-counter pattern used in `useDirectoryScan`.
+in-flight scans MUST be cancelled via task drop / `SCAN_GENERATION`.
 
 ---
 
@@ -191,7 +185,7 @@ ring, each arc proportional to its measured byte count.
 *Given* the Disk Map is showing `/Users/alice/Documents`,  
 *When* the user clicks a segment labelled "Projects",  
 *Then* the chart re-roots at `/Users/alice/Documents/Projects`, the breadcrumb updates to show the
-full path, and `browsePath` in `App.tsx` is set to `/Users/alice/Documents/Projects`.
+full path, and the shared browse path is set to `/Users/alice/Documents/Projects`.
 
 **AC-3 — Breadcrumb navigation**  
 *Given* the user has drilled down two levels from `/`,  
@@ -272,30 +266,26 @@ the architect designs the implementation.
 
 ## Integration with existing views
 
-### Browse view (`src/browse/BrowseView.tsx`)
-- Browse and Disk Map share `browsePath` from `App.tsx`. No changes to `BrowseView` are needed
-  beyond confirming that `onPathChange` is threaded through both places.
-- The Disk Map's zoom navigation calls the same `onBrowsePath` setter in `App.tsx`, so Browse
-  always reflects the last path the user visited in either view.
+### Browse view (`crates/app/src/browse/view.rs`)
+- Browse and Disk Map share the current path in app state (`crates/app/src/state.rs`).
+- The Disk Map's zoom navigation updates that same path, so Browse always reflects the last path
+  the user visited in either view.
 
-### Largest Files view (`src/largest/LargestFilesView.tsx`)
+### Largest Files view (`crates/app/src/largest/view.rs`)
 - No direct integration. The two views answer different questions (structural vs. file-level).
-- A future enhancement could highlight the largest files from `useLargestScan` as overlaid
-  annotations on the sunburst, but this is **out of scope** for this feature.
+- A future enhancement could highlight the largest files as overlaid annotations on the sunburst,
+  but this is **out of scope** for this feature.
 
-### AI Advisor (`src/ai/AiAdvisorPanel.tsx`)
-- `AiAdvisorPanel` already receives `currentPath` from `App.tsx`. When the Disk Map is the active
-  view, `browsePath` should still be the authoritative current path, so no changes are needed.
-- The advisor's snapshot (`storage_snapshot` in `snapshot.rs`) exposes `top_folders` which it
-  already computes from `STORED`. The sunburst does not change this contract.
+### AI Advisor (`crates/app/src/ai/panel.rs`)
+- AI Advisor receives the shared current path. When Disk Map is the active view, that path remains
+  authoritative.
+- The advisor's snapshot in `crates/core` exposes top folders computed from `STORED`. The sunburst
+  does not change this contract.
 
-### App.tsx navigation
-- Add `"diskmap"` (or `"map"`) to the `View` union type.
-- Add `{ key: "diskmap", label: "Disk Map" }` to the `VIEWS` array.
-- Add the `DiskMapView` component to `CurrentView`'s dispatch.
-- Pass `browsePath`, `onBrowsePath`, `available`, and `trashed` to `DiskMapView` (same props as
-  `BrowseView`).
+### Navigation (`crates/app/src/shell.rs`, `crates/app/src/state.rs`)
+- Add the Disk Map view entry alongside Browse and Largest Files.
+- Pass the shared path, free space, and trash updates to `DiskMapView`.
 
-### Tauri backend
-- No new Rust commands are required per NFR-6. The sunburst drives entirely from `scan_directory`
+### Core scanner (`crates/core/src/scan/`)
+- No new scan APIs are required per NFR-6. The sunburst drives entirely from `scan_directory`
   events already exposed.

@@ -31,8 +31,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(windows)'.dependencies]
-# Reads the settings of the earlier Tauri app, from its web view.
-rusty-leveldb = "4"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -40,7 +38,6 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-rusty-leveldb = "4"
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["test-support"] }
 
 [build-dependencies]

@@ -283,11 +283,34 @@ fn protected_paths_cannot_be_trashed() {
     assert!(is_protected_path(Path::new("/Users")));
     assert!(is_protected_path(Path::new("/system/library")));
     let home = std::env::var("HOME").unwrap();
-    assert!(is_protected_path(&Path::new(&home).join("library")));
+    let home = Path::new(&home);
+    assert!(is_protected_path(&home.join("library")));
+    assert!(is_protected_path(&home.join("Library/Keychains")));
+    assert!(!is_protected_path(&home.join("Library/Caches")));
+
+    // Temp roots and Docker container/image are protected
+    assert!(is_protected_path(Path::new("/tmp")));
+    assert!(is_protected_path(Path::new("/private/tmp")));
+    let temp_dir = std::env::temp_dir();
+    assert!(is_protected_path(&temp_dir));
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let claude_tmp = PathBuf::from(format!("/private/tmp/claude-{uid}"));
+    assert!(is_protected_path(&claude_tmp));
+    assert!(is_protected_path(&PathBuf::from(format!(
+        "/tmp/claude-{uid}"
+    ))));
     assert!(is_protected_path(
-        &Path::new(&home).join("Library/Keychains")
+        &home.join("Library/Containers/com.docker.docker")
     ));
-    assert!(!is_protected_path(&Path::new(&home).join("Library/Caches")));
+    assert!(is_protected_path(&home.join(
+        "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+    )));
+
+    // Safe/review children under temp roots are NOT protected
+    assert!(!is_protected_path(Path::new("/private/tmp/foo")));
+    assert!(!is_protected_path(&temp_dir.join("foo")));
+    assert!(!is_protected_path(&claude_tmp.join("proj/session-1")));
 }
 
 #[test]
@@ -304,6 +327,8 @@ fn trash_refuses_paths_that_climb_out() {
 #[test]
 fn advisor_rules_name_macos() {
     assert!(ADVISOR_RULES.starts_with("You are the Storage Saver AI Advisor for macOS."));
+    assert!(ADVISOR_RULES.contains("Docker.raw"));
+    assert!(!ADVISOR_RULES.contains("Docker/VM images"));
 }
 
 /// A disk image mounted under `/Volumes`, detached when dropped.

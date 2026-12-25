@@ -4,5 +4,6 @@
 //! thread. Long ones report progress through a callback, on whichever thread produced it.
 
 pub mod ai;
+pub mod dev;
 mod platform;
 pub mod scan;

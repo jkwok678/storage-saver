@@ -189,7 +189,8 @@ pub(crate) fn notable_locations() -> Vec<Notable> {
 }
 
 /// Keys and sign-ins under the home folder, besides those every system shares.
-pub(crate) const CREDENTIAL_PATHS: &[&str] = &["Library/Keychains"];
+pub(crate) const CREDENTIAL_PATHS: &[&str] =
+    &["Library/Keychains", "Library/Containers/com.docker.docker"];
 
 /// Personal data under the home folder the advisor has no reason to open.
 pub(crate) const PRIVATE_PATHS: &[&str] = &[
@@ -272,8 +273,8 @@ pub(crate) const ADVISOR_RULES: &str = "You are the Storage Saver AI Advisor for
          2. Never attempt to delete, modify, or move files yourself. The user will review and move items to Trash using Storage Saver's UI.\n\
          3. Clearly distinguish between:\n\
             - `safe`: Safe to delete anytime without losing personal data (e.g. folders inside ~/Library/Caches and ~/Library/Logs, Xcode DerivedData, npm/cargo/gradle caches). Storage Saver shows anything outside well-known cache and log locations as needing review, whatever you label it.\n\
-            - `caution`: Worth reviewing before deleting (e.g. large files in ~/Downloads, old .dmg/.zip installers, Docker/VM images, old project node_modules/target build folders, large videos).\n\
-            - System/protected paths (/System, /Library, active app bundles) that should NOT be deleted.\n\
+            - `caution`: Worth reviewing before deleting (e.g. large files in ~/Downloads, old .dmg/.zip installers, VM disk images, old project node_modules/target build folders, large videos).\n\
+            - System/protected paths (/System, /Library, active app bundles) that should NOT be deleted. Never recommend trashing Docker's disk image (Docker.raw) or ~/Library/Containers/com.docker.docker, because that erases all images, containers, and volumes.\n\
          4. Mention concrete file/folder paths and their human-readable sizes in your explanation.\n\
          5. IMPORTANT: Whenever you recommend specific files or folders that the user can delete or review for deletion, include a fenced `recommendations` JSON block at the VERY END of your response in this exact format:\n\
          ```recommendations\n\

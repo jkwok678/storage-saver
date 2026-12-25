@@ -13,7 +13,7 @@ use super::{STORED_LARGEST, stored_for};
 use crate::platform::{self, allocated_bytes, lowercase};
 
 /// Keys and sign-ins under the home folder on any system. Neither these nor anything inside them
-/// may be trashed, and the advisor may not read them.
+/// (nor any folder containing them) may be trashed, and the advisor may not read them.
 const CREDENTIAL_PATHS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -22,13 +22,64 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".kube",
     ".config/gcloud",
     ".config/gh",
-    ".docker/config.json",
+    ".docker",
     ".password-store",
     ".netrc",
     ".git-credentials",
     ".npmrc",
     ".pypirc",
+    // Claude Code
+    ".claude.json",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude/.credentials.json",
+    ".claude/CLAUDE.md",
+    ".claude/skills",
+    ".claude/plugins",
+    ".claude/agents",
+    // Codex
+    ".codex/auth.json",
+    ".codex/config.toml",
+    ".codex/memories",
+    ".codex/skills",
+    ".codex/sqlite",
+    // OpenCode
+    ".local/share/opencode/auth.json",
+    ".local/share/opencode/opencode.db",
+    // T3 Code
+    ".t3/userdata/secrets",
+    ".t3/userdata/clerk",
+    ".t3/userdata/providers",
+    ".t3/userdata/client-settings.json",
+    ".t3/userdata/desktop-settings.json",
+    ".t3/userdata/statev2.sqlite",
+    ".t3/userdata/server-owner.sqlite",
+    // Pi
+    ".pi/agent/auth.json",
+    ".pi/agent/settings.json",
+    // Cursor
+    ".cursor/mcp.json",
+    ".cursor/cli-config.json",
+    ".cursor/acp-config.json",
+    // Gemini / Antigravity
+    ".gemini/GEMINI.md",
+    ".gemini/jetski-standalone-oauth-token",
+    ".gemini/antigravity-ide/mcp_config.json",
 ];
+
+const DOCKER_DISK_IMAGES: &[&str] = &["docker.raw", "docker_data.vhdx"];
+
+const CODEX_PROTECTED: &[&str] = &["auth.json", "config.toml", "memories", "skills", "sqlite"];
+const CLAUDE_PROTECTED: &[&str] = &[
+    "settings.json",
+    "settings.local.json",
+    ".credentials.json",
+    "CLAUDE.md",
+    "skills",
+    "plugins",
+    "agents",
+];
+const PI_PROTECTED: &[&str] = &["auth.json", "settings.json"];
 
 pub fn credential_paths() -> impl Iterator<Item = &'static str> {
     CREDENTIAL_PATHS
@@ -37,13 +88,143 @@ pub fn credential_paths() -> impl Iterator<Item = &'static str> {
         .copied()
 }
 
-fn holds_credentials(path: &Path) -> bool {
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn is_sqlite_file_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".sqlite")
+        || lower.ends_with(".sqlite-wal")
+        || lower.ends_with(".sqlite-shm")
+        || lower.ends_with(".sqlite-journal")
+}
+
+pub(crate) fn is_protected_docker_image(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| DOCKER_DISK_IMAGES.contains(&name.to_lowercase().as_str()))
+}
+
+pub(crate) fn is_protected_ai_sqlite(
+    path: &Path,
+    home: Option<&Path>,
+    codex_home: Option<&Path>,
+) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !is_sqlite_file_name(name) {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let parent_lower = lowercase(parent);
+    if let Some(codex) = codex_home
+        && parent_lower == lowercase(codex)
+    {
+        return true;
+    }
+    let Some(home) = home else {
+        return false;
+    };
+    let home_lower = lowercase(home);
+    [".codex", ".t3/userdata", ".local/share/opencode"]
+        .into_iter()
+        .any(|rel| parent_lower == home_lower.join(rel))
+}
+
+pub(crate) fn extra_credential_paths(
+    codex_home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+    pi_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (base, entries) in [
+        (codex_home, CODEX_PROTECTED),
+        (claude_config_dir, CLAUDE_PROTECTED),
+        (pi_dir, PI_PROTECTED),
+    ] {
+        if let Some(base) = base {
+            for rel in entries {
+                out.push(base.join(rel));
+            }
+        }
+    }
+    out
+}
+
+/// Checks whether `path` is inside a protected credential path or is an ancestor containing one.
+pub(crate) fn holds_credentials_under(
+    path: &Path,
+    home: Option<&Path>,
+    extra_protected: &[PathBuf],
+) -> bool {
     // macOS and Windows both ignore case by default.
-    let path = lowercase(path);
-    platform::home_dir().is_some_and(|home| {
-        let home = lowercase(&home);
-        credential_paths().any(|rel| path.starts_with(home.join(rel.to_lowercase())))
-    })
+    let path_lower = lowercase(path);
+    if !path_lower.is_absolute() {
+        return false;
+    }
+    let home_lower = home.map(lowercase);
+    let under_home = home_lower
+        .iter()
+        .flat_map(|home| credential_paths().map(move |rel| home.join(rel.to_lowercase())));
+    let extra = extra_protected.iter().map(|p| lowercase(p));
+    under_home
+        .chain(extra)
+        .any(|cred| path_lower.starts_with(&cred) || cred.starts_with(&path_lower))
+}
+
+fn with_canonical(path: Option<PathBuf>) -> Vec<PathBuf> {
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let mut out = vec![path.clone()];
+    if let Ok(real) = dunce::canonicalize(&path)
+        && real != path
+    {
+        out.push(real);
+    }
+    out
+}
+
+fn holds_credentials(path: &Path) -> bool {
+    if is_protected_docker_image(path) {
+        return true;
+    }
+    let homes = with_canonical(platform::home_dir());
+    let codex_homes = with_canonical(env_dir("CODEX_HOME"));
+    let claude_dirs = with_canonical(env_dir("CLAUDE_CONFIG_DIR"));
+    let pi_dirs = with_canonical(env_dir("PI_CODING_AGENT_DIR"));
+    if homes
+        .iter()
+        .any(|home| is_protected_ai_sqlite(path, Some(home), None))
+        || codex_homes
+            .iter()
+            .any(|codex| is_protected_ai_sqlite(path, None, Some(codex)))
+    {
+        return true;
+    }
+    let mut extra = Vec::new();
+    for codex in &codex_homes {
+        extra.extend(extra_credential_paths(Some(codex), None, None));
+    }
+    for claude in &claude_dirs {
+        extra.extend(extra_credential_paths(None, Some(claude), None));
+    }
+    for pi in &pi_dirs {
+        extra.extend(extra_credential_paths(None, None, Some(pi)));
+    }
+    if homes.is_empty() {
+        holds_credentials_under(path, None, &extra)
+    } else {
+        homes
+            .iter()
+            .any(|home| holds_credentials_under(path, Some(home), &extra))
+    }
 }
 
 pub fn is_protected_path(path: &Path) -> bool {

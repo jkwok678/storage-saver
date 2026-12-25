@@ -48,7 +48,17 @@ pub(crate) fn is_protected_path(path: &Path) -> bool {
         program_data: env_lower("ProgramData"),
         profile: env_lower("USERPROFILE"),
     };
-    winpath::is_protected(&plain.to_lowercase(), &env)
+    let plain_lower = plain.to_lowercase();
+    if ["TEMP", "TMP", "CLAUDE_CODE_TMPDIR"]
+        .into_iter()
+        .any(|var| {
+            let root = env_lower(var);
+            !root.is_empty() && plain_lower == root
+        })
+    {
+        return true;
+    }
+    winpath::is_protected(&plain_lower, &env)
 }
 
 /// The Recycle Bin folder on the drive of `target`.

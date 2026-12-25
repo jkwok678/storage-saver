@@ -37,9 +37,6 @@ Open the `.dmg` and drag the app to Applications, or run the Windows installer. 
 currently unsigned by Apple or Microsoft, so the first launch may need **Open Anyway** (macOS) or
 **More info → Run anyway** (Windows).
 
-The published `0.1.0` release is the disk analyzer. Developer cleanup, Docker, and the CLI are on
-`main` and will ship in a later release. Build from source to use them now.
-
 ## Platforms
 
 Storage Saver runs on macOS 12 or later (Apple silicon) and Windows 10/11 (x64).

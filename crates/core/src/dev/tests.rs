@@ -80,12 +80,17 @@ fn full_scan_streams_events_measures_honestly_and_enforces_safety_belt() {
     let docker_raw = temp_dir.join("docker.raw");
     write_sized(&docker_raw, 128 * 1024);
 
-    // Claude temp sessions: one active (our PID), one old clean session.
+    // Claude temp sessions: one active (our PID), one old clean (rebuildable-only), one with loose original file.
     let proj_tmp = claude_tmp.join("-Users-alice-projects-demo");
     let active_sess = proj_tmp.join("11111111-1111-1111-1111-11111111111a");
     let old_sess = proj_tmp.join("11111111-1111-1111-1111-11111111111b");
+    let loose_sess = proj_tmp.join("11111111-1111-1111-1111-11111111111c");
     write_sized(&active_sess.join("scratch.bin"), 64 * 1024);
-    write_sized(&old_sess.join("scratch.bin"), 64 * 1024);
+    write_sized(
+        &old_sess.join("node_modules").join("pkg").join("a.bin"),
+        64 * 1024,
+    );
+    write_sized(&loose_sess.join("scratchpad").join("notes.md"), 64 * 1024);
     fs::write(
         claude_config.join("sessions").join("active.json"),
         format!(
@@ -196,6 +201,16 @@ fn full_scan_streams_events_measures_honestly_and_enforces_safety_belt() {
     let old_id = old_sess.to_string_lossy().into_owned();
     assert_eq!(discovered[&old_id].safety, DevSafety::Safe);
     assert!(sized[&old_id].1.conservative_bytes().unwrap_or(0) > 0);
+
+    let loose_id = loose_sess.to_string_lossy().into_owned();
+    assert_eq!(discovered[&loose_id].safety, DevSafety::Review);
+    assert_eq!(
+        discovered[&loose_id]
+            .evidence
+            .as_ref()
+            .map(|e| e.original_file_count),
+        Some(1)
+    );
 
     let target_id = rust_proj.join("target").to_string_lossy().into_owned();
     assert_eq!(discovered[&target_id].group, DevGroup::Projects);
@@ -364,6 +379,7 @@ fn trash_dev_items_validates_partial_batch_and_prunes_snapshot() {
         allocated_bytes: Some(1),
         reclaimable: ReclaimableSize::AtLeast(1),
         modified: None,
+        evidence: None,
     };
 
     #[cfg_attr(not(unix), allow(unused_mut))]
@@ -566,6 +582,7 @@ fn plain_item(path: &Path, kind: DevItemKind, safety: DevSafety) -> DevItem {
         allocated_bytes: None,
         reclaimable: ReclaimableSize::Measuring,
         modified: None,
+        evidence: None,
     }
 }
 
@@ -712,7 +729,7 @@ fn deep_recent_files_block_detection_and_trashing() {
     let (env, project) = session_env(&root);
     let session = project.join(SESSION_A);
     let deep = session
-        .join("scratchpad")
+        .join("tasks")
         .join("a")
         .join("b")
         .join("c")
@@ -740,13 +757,21 @@ fn trash_rechecks_git_and_active_sessions() {
     let root = make_temp_root("recheck");
     let (env, project) = session_env(&root);
     let session = project.join(SESSION_A);
-    write_sized(&session.join("scratchpad").join("f"), 10);
+    write_sized(&session.join("tasks").join("f"), 10);
     let item = session_named(&detect(&env), SESSION_A).clone();
+    assert_eq!(item.safety, DevSafety::Safe);
 
     let dot_git = session.join("scratchpad").join(".git");
     fs::create_dir_all(&dot_git).unwrap();
     assert!(try_trash(&item, &env).is_err());
     fs::remove_dir(&dot_git).unwrap();
+    assert!(try_trash(&item, &env).is_ok());
+
+    // Appearing loose original file also blocks trashing an item that was scanned as Safe.
+    let loose = session.join("scratchpad").join("notes.md");
+    fs::write(&loose, b"keep me").unwrap();
+    assert!(try_trash(&item, &env).is_err());
+    fs::remove_file(&loose).unwrap();
     assert!(try_trash(&item, &env).is_ok());
 
     let sessions = root.join("claude-config").join("sessions");

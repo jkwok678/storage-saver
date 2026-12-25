@@ -50,6 +50,7 @@ fn item(
         allocated_bytes: None,
         reclaimable: ReclaimableSize::NotApplicable,
         modified: None,
+        evidence: None,
     }
 }
 

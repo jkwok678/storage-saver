@@ -1135,10 +1135,14 @@ pub(super) fn collect_transcript_ids(
 
 pub(super) fn decode_project_label(encoded: &str) -> String {
     for prefix in ["-Users-", "-home-"] {
-        if let Some(rest) = encoded.strip_prefix(prefix)
-            && let Some((_, after_user)) = rest.split_once('-')
+        if let Some(head) = encoded.get(..prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+            && let Some((_, after_user)) = encoded[prefix.len()..].split_once('-')
         {
-            let trimmed = after_user.strip_prefix("projects-").unwrap_or(after_user);
+            let trimmed = match after_user.get(.."projects-".len()) {
+                Some(p) if p.eq_ignore_ascii_case("projects-") => &after_user["projects-".len()..],
+                _ => after_user,
+            };
             if !trimmed.is_empty() {
                 return trimmed.to_owned();
             }
@@ -1763,70 +1767,23 @@ mod tests {
         let claude_tmp = root.join("claude-501");
         let proj_tmp = claude_tmp.join("-Users-alice-projects-demo");
 
-        let five_min_dir = proj_tmp.join("20000000-0000-0000-0000-000000000001");
-        let two_hour_dir = proj_tmp.join("20000000-0000-0000-0000-000000000002");
-        fs::create_dir_all(five_min_dir.join("tasks")).unwrap();
-        fs::create_dir_all(two_hour_dir.join("tasks")).unwrap();
-        let f5 = five_min_dir.join("tasks").join("a.json");
-        let f2 = two_hour_dir.join("tasks").join("b.json");
-        fs::write(&f5, b"{}").unwrap();
-        fs::write(&f2, b"{}").unwrap();
+        let sess_dir = proj_tmp.join("20000000-0000-0000-0000-000000000001");
+        fs::create_dir_all(sess_dir.join("tasks")).unwrap();
+        fs::write(sess_dir.join("tasks").join("a.json"), b"{}").unwrap();
 
-        let base = 1_700_000_000u64;
-        for (p, t) in [
-            (&five_min_dir, base - 300),
-            (&five_min_dir.join("tasks"), base - 300),
-            (&f5, base - 300),
-            (&two_hour_dir, base - 7_200),
-            (&two_hour_dir.join("tasks"), base - 7_200),
-            (&f2, base - 7_200),
-        ] {
-            fs::File::options()
-                .write(true)
-                .open(p)
-                .ok()
-                .map(|f| f.set_modified(UNIX_EPOCH + Duration::from_secs(t)));
-        }
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
 
-        // Set directory mtimes explicitly via `utimes` on Unix so the test clock is deterministic.
-        #[cfg(unix)]
-        for (p, t) in [
-            (&five_min_dir, base - 300),
-            (&five_min_dir.join("tasks"), base - 300),
-            (&two_hour_dir, base - 7_200),
-            (&two_hour_dir.join("tasks"), base - 7_200),
-        ] {
-            use std::ffi::CString;
-            use std::os::unix::ffi::OsStrExt;
-            let cpath = CString::new(p.as_os_str().as_bytes()).unwrap();
-            let tv = [
-                libc::timeval {
-                    tv_sec: t as libc::time_t,
-                    tv_usec: 0,
-                },
-                libc::timeval {
-                    tv_sec: t as libc::time_t,
-                    tv_usec: 0,
-                },
-            ];
-            unsafe {
-                libc::utimes(cpath.as_ptr(), tv.as_ptr());
-            }
-        }
-
-        let mut env = test_env(base);
-        env.claude_tmp_dir = Some(claude_tmp);
-
-        let items = detect_temp(&env, &DevScanConfig::default(), &|| false);
-        let s5 = items
+        // 5 minutes after creation -> InUse ("recently active").
+        let mut env_5m = test_env(now + 300);
+        env_5m.claude_tmp_dir = Some(claude_tmp.clone());
+        let items_5m = detect_temp(&env_5m, &DevScanConfig::default(), &|| false);
+        let s5 = items_5m
             .iter()
-            .find(|i| i.id == five_min_dir.to_string_lossy().as_ref())
+            .find(|i| i.id == sess_dir.to_string_lossy().as_ref())
             .unwrap();
-        let s2 = items
-            .iter()
-            .find(|i| i.id == two_hour_dir.to_string_lossy().as_ref())
-            .unwrap();
-
         assert_eq!(s5.safety, DevSafety::InUse);
         assert!(s5.subtitle.contains("recently active"));
         assert!(s5.evidence.as_ref().unwrap().in_use);
@@ -1835,6 +1792,14 @@ mod tests {
             Some("recent")
         );
 
+        // 2 hours after creation -> Review (1h-24h).
+        let mut env_2h = test_env(now + 7_200);
+        env_2h.claude_tmp_dir = Some(claude_tmp);
+        let items_2h = detect_temp(&env_2h, &DevScanConfig::default(), &|| false);
+        let s2 = items_2h
+            .iter()
+            .find(|i| i.id == sess_dir.to_string_lossy().as_ref())
+            .unwrap();
         assert_eq!(s2.safety, DevSafety::Review);
         assert!(!s2.evidence.as_ref().unwrap().in_use);
         assert_eq!(

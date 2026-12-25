@@ -2172,10 +2172,9 @@ mod tests {
     }
 
     fn item_for<'a>(items: &'a [DevItem], path: &Path) -> Option<&'a DevItem> {
-        let path = path.to_string_lossy();
         items
             .iter()
-            .find(|i| i.path.as_deref() == Some(path.as_ref()))
+            .find(|i| i.path.as_deref().is_some_and(|p| Path::new(p) == path))
     }
 
     #[test]

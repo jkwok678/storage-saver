@@ -14,7 +14,7 @@ use crate::browse::BrowseView;
 use crate::developer::{DeveloperEvent, DeveloperView};
 use crate::diskmap::DiskMapView;
 use crate::format::format_bytes;
-use crate::icons::AppIcon;
+use crate::icons::{self, AppIcon};
 use crate::largest::LargestFilesView;
 use crate::paths::Os;
 use crate::settings::SettingsView;
@@ -202,11 +202,18 @@ impl Shell {
             .gap(px(16.0))
             .child(
                 div()
-                    .id("title")
-                    .role(Role::Heading)
-                    .text_size(px(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Storage"),
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(icons::logo(28.0))
+                    .child(
+                        div()
+                            .id("title")
+                            .role(Role::Heading)
+                            .text_size(px(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Storage"),
+                    ),
             )
             .child(
                 div()

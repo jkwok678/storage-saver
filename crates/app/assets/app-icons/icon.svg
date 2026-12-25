@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Soft outer macOS icon drop shadow -->
+    <filter id="icon-shadow" x="-12%" y="-10%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#000000" flood-opacity="0.34"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.22"/>
+    </filter>
+
+    <!-- Soft shadow beneath each storage layer -->
+    <filter id="layer-shadow" x="-20%" y="-20%" width="140%" height="165%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#030712" flood-opacity="0.52"/>
+    </filter>
+
+    <!-- Soft glow behind the AI sparkle -->
+    <filter id="sparkle-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="14" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <!-- Squircle background gradient -->
+    <linearGradient id="bg-grad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E283B"/>
+      <stop offset="50%" stop-color="#121826"/>
+      <stop offset="100%" stop-color="#0A0E17"/>
+    </linearGradient>
+
+    <!-- Subtle ambient radial light inside squircle -->
+    <radialGradient id="ambient-glow" cx="500" cy="440" r="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#5E5CE6" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0A0E17" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Smooth soft top-edge light (no hard seam) -->
+    <radialGradient id="top-sheen" cx="512" cy="90" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Top-edge glass rim stroke -->
+    <linearGradient id="rim-grad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="35%" stop-color="#FFFFFF" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>
+    </linearGradient>
+
+    <!-- Bottom layer gradients (cool titanium slate) -->
+    <linearGradient id="bot-top" x1="-240" y1="-120" x2="240" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7F92AD"/>
+      <stop offset="100%" stop-color="#4A5B74"/>
+    </linearGradient>
+    <linearGradient id="bot-side" x1="-246" y1="0" x2="246" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3E4E66"/>
+      <stop offset="48%" stop-color="#273345"/>
+      <stop offset="52%" stop-color="#222D3E"/>
+      <stop offset="100%" stop-color="#36465E"/>
+    </linearGradient>
+
+    <!-- Middle layer gradients (crisp frosted silver) -->
+    <linearGradient id="mid-top" x1="-240" y1="-120" x2="240" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAFCFF"/>
+      <stop offset="52%" stop-color="#DDE6F2"/>
+      <stop offset="100%" stop-color="#B6C6DC"/>
+    </linearGradient>
+    <linearGradient id="mid-side" x1="-246" y1="0" x2="246" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B0C0D6"/>
+      <stop offset="48%" stop-color="#8497B2"/>
+      <stop offset="52%" stop-color="#7588A3"/>
+      <stop offset="100%" stop-color="#94A7C2"/>
+    </linearGradient>
+
+    <!-- Top layer gradients (vibrant Apple system blue) -->
+    <linearGradient id="top-face" x1="-230" y1="-125" x2="230" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#64D2FF"/>
+      <stop offset="42%" stop-color="#0A84FF"/>
+      <stop offset="100%" stop-color="#0055D4"/>
+    </linearGradient>
+    <linearGradient id="top-side" x1="-246" y1="0" x2="246" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0C6EE8"/>
+      <stop offset="48%" stop-color="#0044B8"/>
+      <stop offset="52%" stop-color="#00399E"/>
+      <stop offset="100%" stop-color="#0558C9"/>
+    </linearGradient>
+
+    <!-- Sparkle gradient -->
+    <linearGradient id="sparkle-grad" x1="740" y1="190" x2="775" y2="345" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="58%" stop-color="#E0F4FF"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+
+    <clipPath id="squircle-clip">
+      <rect x="100" y="100" width="824" height="824" rx="185" ry="185"/>
+    </clipPath>
+  </defs>
+
+  <!-- Main macOS Squircle Base -->
+  <g filter="url(#icon-shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#bg-grad)"/>
+  </g>
+
+  <!-- Clipped interior details -->
+  <g clip-path="url(#squircle-clip)">
+    <!-- Ambient radial glow -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#ambient-glow)"/>
+    <!-- Smooth top sheen -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#top-sheen)"/>
+
+    <!--
+      Geometry for each isometric rounded drive slab (centered at 0,0):
+      Top face corners:
+        Left:   (-246, -15)  [smooth vertical tangent!]
+        Top:    (0, -133)
+        Right:  (+246, -15)  [smooth vertical tangent!]
+        Bottom: (0, +103)
+      Extrusion thickness: +40px straight down from (-246, -15) and (+246, -15).
+    -->
+
+    <!-- Layer 3 (Bottom - Cool Titanium Slate) -->
+    <g transform="translate(496, 654)" filter="url(#layer-shadow)">
+      <!-- Clean vertical extrusion with zero pinch -->
+      <path d="M -246,-15 L -246,25 C -246,33 -242,40 -234,44 L -24,142 C -9,149 9,149 24,142 L 234,44 C 242,40 246,33 246,25 L 246,-15 Z" fill="url(#bot-side)"/>
+      <!-- Top face -->
+      <path d="M -246,-15 C -246,-23 -242,-30 -234,-34 L -24,-132 C -9,-139 9,-139 24,-132 L 234,-34 C 242,-30 246,-23 246,-15 C 246,-7 242,0 234,4 L 24,102 C 9,109 -9,109 -24,102 L -234,4 C -242,0 -246,-7 -246,-15 Z" fill="url(#bot-top)"/>
+      <!-- Crisp top edge highlight -->
+      <path d="M -246,-15 C -246,-23 -242,-30 -234,-34 L -24,-132 C -9,-139 9,-139 24,-132 L 234,-34 C 242,-30 246,-23 246,-15 C 246,-7 242,0 234,4 L 24,102 C 9,109 -9,109 -24,102 L -234,4 C -242,0 -246,-7 -246,-15 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="2.5"/>
+    </g>
+
+    <!-- Layer 2 (Middle - Frosted Silver) -->
+    <g transform="translate(496, 536)" filter="url(#layer-shadow)">
+      <path d="M -246,-15 L -246,25 C -246,33 -242,40 -234,44 L -24,142 C -9,149 9,149 24,142 L 234,44 C 242,40 246,33 246,25 L 246,-15 Z" fill="url(#mid-side)"/>
+      <path d="M -246,-15 C -246,-23 -242,-30 -234,-34 L -24,-132 C -9,-139 9,-139 24,-132 L 234,-34 C 242,-30 246,-23 246,-15 C 246,-7 242,0 234,4 L 24,102 C 9,109 -9,109 -24,102 L -234,4 C -242,0 -246,-7 -246,-15 Z" fill="url(#mid-top)"/>
+      <path d="M -246,-15 C -246,-23 -242,-30 -234,-34 L -24,-132 C -9,-139 9,-139 24,-132 L 234,-34 C 242,-30 246,-23 246,-15 C 246,-7 242,0 234,4 L 24,102 C 9,109 -9,109 -24,102 L -234,4 C -242,0 -246,-7 -246,-15 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.60" stroke-width="2.5"/>
+    </g>
+
+    <!-- Layer 1 (Top - Vibrant Apple Blue Drive Layer) -->
+    <g transform="translate(496, 418)" filter="url(#layer-shadow)">
+      <path d="M -246,-15 L -246,25 C -246,33 -242,40 -234,44 L -24,142 C -9,149 9,149 24,142 L 234,44 C 242,40 246,33 246,25 L 246,-15 Z" fill="url(#top-side)"/>
+      <path d="M -246,-15 C -246,-23 -242,-30 -234,-34 L -24,-132 C -9,-139 9,-139 24,-132 L 234,-34 C 242,-30 246,-23 246,-15 C 246,-7 242,0 234,4 L 24,102 C 9,109 -9,109 -24,102 L -234,4 C -242,0 -246,-7 -246,-15 Z" fill="url(#top-face)"/>
+      <!-- Subtle glowing drive indicator pill on front-right edge -->
+      <path d="M 118,81 L 166,58.5" stroke="#B4EAFF" stroke-width="8" stroke-linecap="round" opacity="0.95"/>
+      <!-- Crisp top edge highlight -->
+      <path d="M -246,-15 C -246,-23 -242,-30 -234,-34 L -24,-132 C -9,-139 9,-139 24,-132 L 234,-34 C 242,-30 246,-23 246,-15 C 246,-7 242,0 234,4 L 24,102 C 9,109 -9,109 -24,102 L -234,4 C -242,0 -246,-7 -246,-15 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3"/>
+    </g>
+
+    <!-- Clean AI Cleanup Sparkle Accent (Upper Right) -->
+    <g filter="url(#sparkle-glow)">
+      <!-- Main 4-point sparkle -->
+      <path d="M 756,190
+               C 761,246 776,261 832,266
+               C 776,271 761,286 756,342
+               C 751,286 736,271 680,266
+               C 736,261 751,246 756,190 Z"
+            fill="url(#sparkle-grad)"/>
+      <!-- Secondary tiny companion star -->
+      <path d="M 672,184
+               C 674,203 679,208 698,210
+               C 679,212 674,217 672,236
+               C 670,217 665,212 646,210
+               C 665,208 670,203 672,184 Z"
+            fill="#BAE6FD" opacity="0.92"/>
+    </g>
+
+    <!-- Inner glass border -->
+    <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" ry="183.5" fill="none" stroke="url(#rim-grad)" stroke-width="3"/>
+  </g>
+</svg>

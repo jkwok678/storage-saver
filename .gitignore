@@ -1,7 +1,6 @@
 # Rust
 /target
 *.log
-!crates/app/testdata/**/*.log
 
 # Editor directories and files
 .vscode/*

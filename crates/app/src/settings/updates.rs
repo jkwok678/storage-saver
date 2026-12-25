@@ -9,6 +9,7 @@ use gpui_kit::{App, Context, FontWeight, Role, div, prelude::*, px, rgb};
 
 use super::SettingsView;
 use crate::ai::{error_banner, style};
+use crate::icons;
 use crate::theme::palette;
 use crate::updates::{CURRENT_VERSION, Status, Updates};
 
@@ -67,6 +68,7 @@ impl SettingsView {
                                     .flex()
                                     .items_center()
                                     .gap(px(10.0))
+                                    .child(icons::logo(32.0))
                                     .child(
                                         div()
                                             .flex_1()

@@ -25,8 +25,7 @@ cargo run -- ~/Code    # opens a folder
 
 The interface is in `crates/app`; scanning, the Trash and the AI code are in `crates/core`; the read-only CLI is in `crates/cli`.
 
-The app takes its light or dark look and its date and number formats from the system. The first time the
-AI Advisor opens, it takes over the panel width and models chosen in the earlier Tauri app.
+The app takes its light or dark look and its date and number formats from the system.
 
 ## Read-only CLI for coding agents
 

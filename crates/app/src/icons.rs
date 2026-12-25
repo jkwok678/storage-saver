@@ -3,7 +3,15 @@
 use std::borrow::Cow;
 
 use gpui_kit::component::Icon;
-use gpui_kit::{AssetSource, Result, SharedString};
+use gpui_kit::{AssetSource, Img, Result, SharedString, img, prelude::*, px};
+
+/// The full-color Storage Saver app mark, cropped to its squircle with transparent corners.
+pub const LOGO_PATH: &str = "storage-saver/logo.png";
+
+/// Renders the full-color Storage Saver app mark at the given square size.
+pub fn logo(size_px: f32) -> Img {
+    img(LOGO_PATH).size(px(size_px)).flex_none()
+}
 
 macro_rules! icons {
     ($($name:ident => $file:literal,)*) => {
@@ -51,6 +59,11 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == LOGO_PATH {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/logo.png"
+            ))));
+        }
         match load(path) {
             Some(icon) => Ok(Some(Cow::Borrowed(icon))),
             None => gpui_kit::assets::Assets.load(path),

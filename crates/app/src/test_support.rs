@@ -8,6 +8,7 @@ use gpui_kit::{
     AppContext as _, Context, Entity, Render, TestAppContext, VisualTestContext, Window,
 };
 use storage_saver_core::ai::{AiModel, AiProviderStatus, AiQuery, AiQueryEvent};
+use storage_saver_core::dev::{DevScanConfig, DevScanEvent, DevTrashOutcome, DevTrashRequest};
 use storage_saver_core::scan::{ChildEntry, DiskSummary, LargestEvent, ScanEvent, TrashOutcome};
 
 use crate::backend::Backend;
@@ -40,6 +41,12 @@ pub struct FakeBackend {
     pub scan_stops: AtomicUsize,
     pub largest_scans: Mutex<Vec<String>>,
     pub largest_stops: AtomicUsize,
+    pub dev_events: Vec<DevScanEvent>,
+    pub dev_error: Option<String>,
+    pub dev_scans: AtomicUsize,
+    pub dev_stops: AtomicUsize,
+    pub dev_trash_requests: Mutex<Vec<Vec<DevTrashRequest>>>,
+    pub dev_trash_outcomes: Mutex<Option<Vec<DevTrashOutcome>>>,
     pub trashed: Mutex<Vec<String>>,
     pub queries: Mutex<Vec<AiQuery>>,
     /// How often a question was stopped.
@@ -128,6 +135,47 @@ impl Backend for FakeBackend {
 
     fn stop_largest_scan(&self) {
         self.largest_stops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn scan_developer(
+        &self,
+        _: &DevScanConfig,
+        on_event: &(dyn Fn(DevScanEvent) -> bool + Sync),
+    ) -> Result<(), String> {
+        self.dev_scans.fetch_add(1, Ordering::Relaxed);
+        for event in &self.dev_events {
+            if !on_event(event.clone()) {
+                break;
+            }
+        }
+        self.dev_error.clone().map_or(Ok(()), Err)
+    }
+
+    fn stop_developer_scan(&self) {
+        self.dev_stops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn trash_dev_items(&self, requests: &[DevTrashRequest]) -> Vec<DevTrashOutcome> {
+        self.dev_trash_requests
+            .lock()
+            .unwrap()
+            .push(requests.to_vec());
+        if let Some(outcomes) = self.dev_trash_outcomes.lock().unwrap().clone() {
+            return outcomes;
+        }
+        requests
+            .iter()
+            .map(|req| DevTrashOutcome {
+                id: req.id.clone(),
+                path: req.path.clone(),
+                result: Ok(TrashOutcome {
+                    original_path: req.path.clone(),
+                    trash_path: format!("/.Trash/{}", req.id),
+                    freed_bytes: 0,
+                    put_back: true,
+                }),
+            })
+            .collect()
     }
 
     fn move_to_trash(&self, path: &str) -> Result<TrashOutcome, String> {

@@ -1,7 +1,7 @@
 [package]
 name = "storage-saver-gpui"
 version = "0.1.0"
-description = "The Storage Saver app, built with GPUI"
+description = "The Storage Saver desktop app for developers, built with GPUI"
 edition = "2024"
 publish = false
 
@@ -53,7 +53,7 @@ embed-resource = "3"
 [package.metadata.packager]
 product-name = "Storage Saver"
 identifier = "com.jonathankwok.storage-saver"
-description = "Shows what takes up disk space and helps clean it up."
+description = "Shows what takes up disk space for developers and helps clean it up."
 category = "Utility"
 icons = ["assets/app-icons/icon.icns", "assets/app-icons/icon.ico"]
 out-dir = "../../target/release/native"

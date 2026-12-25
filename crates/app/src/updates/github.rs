@@ -14,7 +14,9 @@ use super::{CURRENT_VERSION, UpdateSource};
 /// Drafts and pre-releases are never the latest release. Replaced at build time to test updating.
 const MANIFEST_URL: &str = match option_env!("STORAGE_SAVER_UPDATE_URL") {
     Some(url) => url,
-    None => "https://github.com/jkwok678/storage-saver/releases/latest/download/latest.json",
+    None => {
+        "https://github.com/jkwok678/storage-saver-for-developers/releases/latest/download/latest.json"
+    }
 };
 
 /// The key that updates have to be signed with. Only the release workflow sets it, from

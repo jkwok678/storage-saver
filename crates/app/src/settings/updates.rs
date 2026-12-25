@@ -13,7 +13,7 @@ use crate::icons;
 use crate::theme::palette;
 use crate::updates::{CURRENT_VERSION, Status, Updates};
 
-const RELEASES: &str = "https://github.com/jkwok678/storage-saver/releases/tag/v";
+const RELEASES: &str = "https://github.com/jkwok678/storage-saver-for-developers/releases/tag/v";
 
 impl SettingsView {
     pub(super) fn updates_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -2,6 +2,8 @@
 
 The `storage-saver` CLI lets humans and coding agents inspect developer disk usage and explain individual paths using the same classification and safety rules as the Storage Saver desktop app.
 
+The project lives at [jkwok678/storage-saver-for-developers](https://github.com/jkwok678/storage-saver-for-developers). From a checkout, run the CLI with `cargo run -p storage-saver-cli -- …`.
+
 ## Why It Is Strictly Read-Only
 
 The CLI **never deletes, trashes, moves, or modifies files**. Destructive subcommands (`trash`, `delete`, `rm`, `remove`, `clean`) are explicitly rejected with exit code `2`.

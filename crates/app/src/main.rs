@@ -82,6 +82,7 @@ fn main() {
 
 /// Everything the app sets up before its window opens.
 fn init(cx: &mut App) {
+    set_macos_dock_icon();
     gpui_kit::init(cx);
     theme::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -101,3 +102,51 @@ fn init(cx: &mut App) {
     })
     .detach();
 }
+
+/// Set the macOS Dock icon when running as a bare binary (e.g. `cargo run`) outside a `.app`
+/// bundle, where macOS otherwise shows the generic `exec` icon.
+#[cfg(target_os = "macos")]
+fn set_macos_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    if is_bundled_macos_app() {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    const ICON_PNG: &[u8] = include_bytes!("../assets/app-icons/icon.png");
+    let data = NSData::with_bytes(ICON_PNG);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: `image` is a valid `NSImage` and we are on the main thread.
+    unsafe {
+        app.setApplicationIconImage(Some(&image));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_bundled_macos_app() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(macos_dir) = exe.parent() else {
+        return false;
+    };
+    let Some(contents_dir) = macos_dir.parent() else {
+        return false;
+    };
+    let Some(bundle_dir) = contents_dir.parent() else {
+        return false;
+    };
+    macos_dir.file_name().is_some_and(|n| n == "MacOS")
+        && contents_dir.file_name().is_some_and(|n| n == "Contents")
+        && bundle_dir.extension().is_some_and(|e| e == "app")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_macos_dock_icon() {}

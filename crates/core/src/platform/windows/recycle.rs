@@ -49,13 +49,8 @@ pub(crate) fn is_protected_path(path: &Path) -> bool {
         profile: env_lower("USERPROFILE"),
     };
     let plain_lower = plain.to_lowercase();
-    if ["TEMP", "TMP", "CLAUDE_CODE_TMPDIR"]
-        .into_iter()
-        .any(|var| {
-            let root = env_lower(var);
-            !root.is_empty() && plain_lower == root
-        })
-    {
+    let temps = [env_lower("TEMP"), env_lower("TMP")];
+    if winpath::is_temp_root(&plain_lower, &temps, &env_lower("CLAUDE_CODE_TMPDIR")) {
         return true;
     }
     winpath::is_protected(&plain_lower, &env)

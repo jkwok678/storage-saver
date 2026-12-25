@@ -9,6 +9,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use rayon::prelude::*;
+
+use super::projects::worktree_remove_command;
 use super::trash::active_claude_sessions;
 use super::types::{
     DevEnv, DevGroup, DevItem, DevItemKind, DevSafety, DevScanConfig, ReclaimableSize,
@@ -16,8 +19,9 @@ use super::types::{
 use crate::platform;
 
 const DAY_SECS: u64 = 86_400;
-const SESSION_MAX_DEPTH: usize = 6;
-const SESSION_MAX_ENTRIES: usize = 20_000;
+/// Inspection limits. A tree that exceeds them is reported as incomplete, never as Safe.
+const INSPECT_MAX_DEPTH: usize = 64;
+const INSPECT_MAX_ENTRIES: usize = 1_000_000;
 const MAX_GIT_STATUS_CHECKS: usize = 3;
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_millis(1500);
 const GIT_FILE_READ_LIMIT: u64 = 4096;
@@ -49,30 +53,69 @@ const SKIP_PREFIXES: &[&str] = &[
 
 const SKIP_SUFFIXES: &[&str] = &[".sock", ".lock", ".pid"];
 
-const REGENERABLE_CACHE_PREFIXES: &[&str] = &[
-    "v8-compile-cache-",
-    "tsx-",
-    "esbuild-",
-    "turbo-",
-    "metro-cache",
-    "pytest-of-",
-];
-
-pub(super) fn detect_temp(env: &DevEnv, config: &DevScanConfig) -> Vec<DevItem> {
-    let mut items = Vec::new();
-    detect_claude_temp_sessions(env, &mut items);
-    detect_temp_roots(env, config, &mut items);
+pub(super) fn detect_temp(
+    env: &DevEnv,
+    config: &DevScanConfig,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Vec<DevItem> {
+    let claude_roots = claude_temp_roots(env);
+    let mut items = detect_claude_temp_sessions(env, &claude_roots, cancel);
+    detect_temp_roots(env, config, &claude_roots, cancel, &mut items);
     items
 }
 
-fn detect_claude_temp_sessions(env: &DevEnv, items: &mut Vec<DevItem>) {
-    let Some(claude_tmp_dir) = env.claude_tmp_dir.as_deref() else {
-        return;
+/// Folders that hold Claude Code temp sessions, laid out as `<root>/<project>/<session-uuid>`.
+pub(super) fn claude_temp_roots(env: &DevEnv) -> Vec<PathBuf> {
+    let user_dir_name = if cfg!(windows) {
+        Some("claude".to_string())
+    } else {
+        env.uid.map(|uid| format!("claude-{uid}"))
     };
-    if !is_real_dir(claude_tmp_dir) {
-        return;
+
+    let mut candidates = Vec::new();
+    if let (Some(shared), Some(uid)) = (&env.shared_tmp, env.uid) {
+        candidates.push(shared.join(format!("claude-{uid}")));
+    }
+    if cfg!(windows)
+        && let Some(temp) = &env.temp_dir
+    {
+        candidates.push(temp.join("claude"));
+    }
+    if let Some(dir) = &env.claude_tmp_dir {
+        match user_dir_name.map(|name| dir.join(name)) {
+            Some(child) if is_real_dir(&child) => candidates.push(child),
+            _ => candidates.push(dir.clone()),
+        }
     }
 
+    let mut seen = HashSet::new();
+    candidates.retain(|root| is_real_dir(root) && seen.insert(canonical_key(root)));
+    candidates
+}
+
+fn is_session_uuid(name: &str) -> bool {
+    name.len() == 36
+        && name.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+struct SessionCandidate {
+    dir: PathBuf,
+    session_id: String,
+    project_label: String,
+    has_transcript: bool,
+}
+
+fn detect_claude_temp_sessions(
+    env: &DevEnv,
+    roots: &[PathBuf],
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Vec<DevItem> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
     let default_claude_dir = env.home.as_ref().map(|h| h.join(".claude"));
     let claude_config_dir = env
         .claude_config_dir
@@ -80,117 +123,142 @@ fn detect_claude_temp_sessions(env: &DevEnv, items: &mut Vec<DevItem>) {
         .or(default_claude_dir.as_deref());
     let active_sessions = active_claude_sessions(claude_config_dir);
 
-    let Ok(project_entries) = fs::read_dir(claude_tmp_dir) else {
-        return;
-    };
-
-    for project_entry in project_entries.flatten() {
-        let project_dir = project_entry.path();
-        if !is_real_dir(&project_dir) {
-            continue;
-        }
-        let Some(encoded_project) = project_dir.file_name().and_then(|n| n.to_str()) else {
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for root in roots {
+        let Ok(project_entries) = fs::read_dir(root) else {
             continue;
         };
-        let project_label = decode_project_label(encoded_project);
-        let transcript_ids = collect_transcript_ids(claude_config_dir, encoded_project);
-
-        let Ok(session_entries) = fs::read_dir(&project_dir) else {
-            continue;
-        };
-
-        for session_entry in session_entries.flatten() {
-            let session_dir = session_entry.path();
-            let Ok(session_meta) = fs::symlink_metadata(&session_dir) else {
-                continue;
-            };
-            if session_meta.file_type().is_symlink() || !session_meta.file_type().is_dir() {
+        for project_entry in project_entries.flatten() {
+            if cancel() {
+                return Vec::new();
+            }
+            let project_dir = project_entry.path();
+            if !is_real_dir(&project_dir) {
                 continue;
             }
-            let Some(session_id) = session_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::to_owned)
-            else {
+            let Some(encoded_project) = project_dir.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            let project_label = decode_project_label(encoded_project);
+            let transcript_ids = collect_transcript_ids(claude_config_dir, encoded_project);
 
-            let latest_mtime = latest_session_mtime(&session_dir, &session_meta);
-            let inspection = inspect_session_dir(&session_dir);
-            let is_active = active_sessions.contains(&session_id);
-            let is_recent = latest_mtime.is_some_and(|m| env.now_secs.saturating_sub(m) < DAY_SECS);
-            let has_transcript = transcript_ids.contains(&session_id);
-
-            let (dirty_found, checked_repos) =
-                if !inspection.git_repos.is_empty() && !is_active && !is_recent {
-                    let mut dirty = false;
-                    let mut checked = 0usize;
-                    for repo in inspection.git_repos.iter().take(MAX_GIT_STATUS_CHECKS) {
-                        if let Some(is_dirty) = check_git_dirty(repo) {
-                            checked += 1;
-                            if is_dirty {
-                                dirty = true;
-                                break;
-                            }
-                        }
-                    }
-                    (dirty, checked)
-                } else {
-                    (false, 0)
-                };
-
-            let (safety, command, reclaimable) = if is_active || is_recent {
-                (DevSafety::InUse, None, ReclaimableSize::NotApplicable)
-            } else if !inspection.git_worktrees.is_empty() && inspection.git_repos.is_empty() {
-                if inspection.git_worktrees.len() == 1 {
-                    (
-                        DevSafety::Command,
-                        Some(format!(
-                            "git worktree remove {:?}",
-                            inspection.git_worktrees[0]
-                        )),
-                        ReclaimableSize::NotApplicable,
-                    )
-                } else {
-                    (DevSafety::Review, None, ReclaimableSize::Measuring)
-                }
-            } else if !inspection.git_repos.is_empty() || !inspection.git_worktrees.is_empty() {
-                (DevSafety::Review, None, ReclaimableSize::Measuring)
-            } else {
-                (DevSafety::Safe, None, ReclaimableSize::Measuring)
+            let Ok(session_entries) = fs::read_dir(&project_dir) else {
+                continue;
             };
-
-            let subtitle =
-                build_session_subtitle(is_active, latest_mtime, env.now_secs, &inspection);
-            let explanation = build_session_explanation(
-                is_active,
-                is_recent,
-                &inspection,
-                dirty_found,
-                checked_repos,
-                has_transcript,
-            );
-            let path_str = session_dir.to_string_lossy().into_owned();
-
-            items.push(DevItem {
-                id: path_str.clone(),
-                group: DevGroup::TempFiles,
-                kind: DevItemKind::ClaudeTempSession { session_id },
-                title: format!("Claude session: {project_label}"),
-                subtitle,
-                explanation,
-                path: Some(path_str),
-                safety,
-                command,
-                allocated_bytes: None,
-                reclaimable,
-                modified: latest_mtime,
-            });
+            for session_entry in session_entries.flatten() {
+                let dir = session_entry.path();
+                let Some(session_id) = dir.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !is_session_uuid(session_id) || !is_real_dir(&dir) {
+                    continue;
+                }
+                let session_id = session_id.to_owned();
+                if !seen.insert(canonical_key(&dir)) {
+                    continue;
+                }
+                candidates.push(SessionCandidate {
+                    has_transcript: transcript_ids.contains(&session_id),
+                    project_label: project_label.clone(),
+                    session_id,
+                    dir,
+                });
+            }
         }
     }
+
+    candidates
+        .into_par_iter()
+        .filter_map(|candidate| {
+            if cancel() {
+                return None;
+            }
+            session_item(env, candidate, &active_sessions, cancel)
+        })
+        .collect()
 }
 
-fn detect_temp_roots(env: &DevEnv, config: &DevScanConfig, items: &mut Vec<DevItem>) {
+fn session_item(
+    env: &DevEnv,
+    candidate: SessionCandidate,
+    active_sessions: &HashSet<String>,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Option<DevItem> {
+    let SessionCandidate {
+        dir,
+        session_id,
+        project_label,
+        has_transcript,
+    } = candidate;
+
+    let inspection = inspect_tree(&dir, true, cancel);
+    if !inspection.has_files && !inspection.incomplete {
+        return None;
+    }
+    let latest_mtime = inspection.newest_mtime;
+    let is_active = active_sessions.contains(&session_id);
+    let is_recent = latest_mtime.is_some_and(|m| env.now_secs.saturating_sub(m) < DAY_SECS);
+    let in_use = is_active || is_recent;
+    let has_git = !inspection.git_repos.is_empty() || !inspection.git_worktrees.is_empty();
+
+    let findings = if has_git && !in_use {
+        check_git_work(&inspection, cancel)
+    } else {
+        GitFindings::default()
+    };
+
+    let only_one_worktree = inspection.git_repos.is_empty() && inspection.git_worktrees.len() == 1;
+    let worktree_command = if only_one_worktree && !in_use && !inspection.incomplete {
+        worktree_remove_command(&inspection.git_worktrees[0])
+    } else {
+        None
+    };
+
+    let (safety, reclaimable) = if in_use {
+        (DevSafety::InUse, ReclaimableSize::NotApplicable)
+    } else if worktree_command.is_some() {
+        (DevSafety::Command, ReclaimableSize::NotApplicable)
+    } else if has_git || inspection.incomplete {
+        (DevSafety::Review, ReclaimableSize::Measuring)
+    } else {
+        (DevSafety::Safe, ReclaimableSize::Measuring)
+    };
+
+    let subtitle = build_session_subtitle(is_active, latest_mtime, env.now_secs, &inspection);
+    let explanation = build_session_explanation(
+        is_active,
+        is_recent,
+        &inspection,
+        &findings,
+        worktree_command.is_some(),
+        has_transcript,
+    );
+    let path_str = dir.to_string_lossy().into_owned();
+
+    Some(DevItem {
+        id: path_str.clone(),
+        group: DevGroup::TempFiles,
+        kind: DevItemKind::ClaudeTempSession { session_id },
+        title: format!("Claude session: {project_label}"),
+        subtitle,
+        explanation,
+        path: Some(path_str),
+        safety,
+        command: worktree_command,
+        allocated_bytes: None,
+        reclaimable,
+        modified: latest_mtime,
+    })
+}
+
+fn detect_temp_roots(
+    env: &DevEnv,
+    config: &DevScanConfig,
+    claude_roots: &[PathBuf],
+    cancel: &(dyn Fn() -> bool + Sync),
+    items: &mut Vec<DevItem>,
+) {
     let mut seen_roots = HashSet::new();
     let mut roots = Vec::new();
     for candidate in [env.temp_dir.as_deref(), env.shared_tmp.as_deref()]
@@ -206,14 +274,26 @@ fn detect_temp_roots(env: &DevEnv, config: &DevScanConfig, items: &mut Vec<DevIt
         }
     }
 
-    let claude_tmp_raw = env.claude_tmp_dir.as_deref().map(normalized_key);
-    let claude_tmp_canon = env.claude_tmp_dir.as_deref().map(canonical_key);
+    // Never offer a folder that is, or contains, a Claude temp root or a listed session.
+    let claude_dirs: Vec<PathBuf> = claude_roots
+        .iter()
+        .cloned()
+        .chain(
+            items
+                .iter()
+                .filter_map(|item| item.path.as_deref().map(PathBuf::from)),
+        )
+        .map(|path| canonical_key(&path))
+        .collect();
 
     for root in roots {
         let Ok(entries) = fs::read_dir(&root) else {
             continue;
         };
         for entry in entries.flatten() {
+            if cancel() {
+                return;
+            }
             let path = entry.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
@@ -225,11 +305,8 @@ fn detect_temp_roots(env: &DevEnv, config: &DevScanConfig, items: &mut Vec<DevIt
             if !owned_by_current_user(&meta, env.uid) {
                 continue;
             }
-            if matches_claude_tmp(
-                &path,
-                claude_tmp_raw.as_deref(),
-                claude_tmp_canon.as_deref(),
-            ) {
+            let key = canonical_key(&path);
+            if claude_dirs.iter().any(|dir| dir.starts_with(&key)) {
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -250,7 +327,7 @@ fn detect_temp_roots(env: &DevEnv, config: &DevScanConfig, items: &mut Vec<DevIt
             }
 
             let modified = modified_secs(&meta);
-            let is_cache = is_regenerable_temp_cache(&lower);
+            let is_cache = ft.is_dir() && is_safe_temp_cache(&path, &lower);
             let (safety, subtitle, explanation) = if is_cache {
                 let sub = match modified {
                     Some(m) => format!("Temp cache · {}", format_age(Some(m), env.now_secs)),
@@ -293,57 +370,131 @@ fn detect_temp_roots(env: &DevEnv, config: &DevScanConfig, items: &mut Vec<DevIt
 }
 
 #[derive(Default)]
-struct SessionInspection {
+pub(super) struct Inspection {
     node_modules_count: usize,
     git_repos: Vec<PathBuf>,
     git_worktrees: Vec<PathBuf>,
+    pub(super) newest_mtime: Option<u64>,
+    /// Anything other than empty folders was seen.
+    has_files: bool,
+    /// Something could not be read, or a limit or cancellation ended the walk early.
+    pub(super) incomplete: bool,
 }
 
-fn inspect_session_dir(session_dir: &Path) -> SessionInspection {
-    let mut result = SessionInspection::default();
-    let mut stack = vec![(session_dir.to_path_buf(), 0usize)];
+impl Inspection {
+    /// Fully inspected, with no Git data anywhere.
+    pub(super) fn is_plain_scratch(&self) -> bool {
+        !self.incomplete && self.git_repos.is_empty() && self.git_worktrees.is_empty()
+    }
+
+    fn note_mtime(&mut self, meta: &Metadata) {
+        self.newest_mtime = self.newest_mtime.max(modified_secs(meta));
+    }
+
+    fn note_dot_git(&mut self, dir: &Path, dot_git: &Path, meta: &Metadata) {
+        self.has_files = true;
+        if meta.file_type().is_file() && git_file_is_worktree(dot_git) {
+            self.git_worktrees.push(dir.to_path_buf());
+        } else {
+            self.git_repos.push(dir.to_path_buf());
+        }
+        if meta.file_type().is_dir() {
+            self.peek(dot_git);
+        }
+    }
+
+    /// Look at the immediate children of a folder that is not walked.
+    fn peek(&mut self, dir: &Path) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            self.incomplete = true;
+            return;
+        };
+        for entry in entries {
+            match entry.and_then(|e| e.metadata()) {
+                Ok(meta) => {
+                    self.has_files = true;
+                    self.note_mtime(&meta);
+                }
+                Err(_) => self.incomplete = true,
+            }
+        }
+    }
+}
+
+/// Walk `root` without following symlinks, recording Git data and the newest modification time.
+///
+/// `skip_heavy` leaves dependency and Cargo build folders unwalked. `.git` contents are never
+/// walked.
+pub(super) fn inspect_tree(
+    root: &Path,
+    skip_heavy: bool,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Inspection {
+    let mut result = Inspection::default();
+    match fs::symlink_metadata(root) {
+        Ok(meta) => result.note_mtime(&meta),
+        Err(_) => result.incomplete = true,
+    }
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut seen_entries = 0usize;
 
     while let Some((dir, depth)) = stack.pop() {
-        let dot_git = dir.join(".git");
-        if let Ok(git_meta) = fs::symlink_metadata(&dot_git) {
-            let ft = git_meta.file_type();
-            if !ft.is_symlink() {
-                if ft.is_dir() {
-                    result.git_repos.push(dir.clone());
-                } else if ft.is_file() && git_file_is_worktree(&dot_git) {
-                    result.git_worktrees.push(dir.clone());
-                }
-            }
-        }
-
-        if depth >= SESSION_MAX_DEPTH || seen_entries >= SESSION_MAX_ENTRIES {
-            continue;
+        if cancel() {
+            result.incomplete = true;
+            break;
         }
         let Ok(entries) = fs::read_dir(&dir) else {
+            result.incomplete = true;
             continue;
         };
-        for entry in entries.flatten() {
+        let mut subdirs = Vec::new();
+        let (mut has_head, mut has_objects, mut has_refs) = (false, false, false);
+        for entry in entries {
             seen_entries += 1;
-            if seen_entries > SESSION_MAX_ENTRIES {
-                break;
+            if seen_entries > INSPECT_MAX_ENTRIES {
+                result.incomplete = true;
+                return result;
             }
-            let child = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&child) else {
+            // `DirEntry::metadata` does not follow symlinks.
+            let Ok((entry, meta)) = entry.and_then(|e| e.metadata().map(|m| (e, m))) else {
+                result.incomplete = true;
                 continue;
             };
-            let ft = meta.file_type();
-            if ft.is_symlink() || !ft.is_dir() {
+            result.note_mtime(&meta);
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case(".git") {
+                result.note_dot_git(&dir, &entry.path(), &meta);
                 continue;
             }
-            let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name == ".git" {
+            if !meta.file_type().is_dir() {
+                result.has_files = true;
+                has_head |= name == "HEAD" && meta.file_type().is_file();
                 continue;
             }
-            if name == "node_modules" {
-                result.node_modules_count += 1;
+            has_objects |= name == "objects";
+            has_refs |= name == "refs";
+            subdirs.push((entry.path(), name));
+        }
+
+        if has_head && has_objects && has_refs {
+            // A bare repository.
+            result.git_repos.push(dir.clone());
+            continue;
+        }
+
+        for (child, name) in subdirs {
+            let dependencies = name == "node_modules";
+            if skip_heavy && (dependencies || (name == "target" && is_cargo_output(&child))) {
+                result.node_modules_count += usize::from(dependencies);
+                result.peek(&child);
+                let dot_git = child.join(".git");
+                if let Ok(meta) = fs::symlink_metadata(&dot_git) {
+                    result.note_dot_git(&child, &dot_git, &meta);
+                }
+                continue;
+            }
+            if depth >= INSPECT_MAX_DEPTH {
+                result.incomplete = true;
                 continue;
             }
             stack.push((child, depth + 1));
@@ -351,6 +502,10 @@ fn inspect_session_dir(session_dir: &Path) -> SessionInspection {
     }
 
     result
+}
+
+fn is_cargo_output(dir: &Path) -> bool {
+    dir.join("CACHEDIR.TAG").is_file() || dir.join(".rustc_info.json").is_file()
 }
 
 fn git_file_is_worktree(path: &Path) -> bool {
@@ -371,14 +526,72 @@ fn git_file_is_worktree(path: &Path) -> bool {
         && (trimmed.contains("/worktrees/") || trimmed.contains("\\worktrees\\"))
 }
 
-fn check_git_dirty(repo: &Path) -> Option<bool> {
+/// Unsaved or unshared work seen in the Git checkouts of a session.
+#[derive(Default)]
+struct GitFindings {
+    uncommitted: bool,
+    unpushed: bool,
+    stashed: bool,
+    unverified: bool,
+}
+
+fn check_git_work(inspection: &Inspection, cancel: &(dyn Fn() -> bool + Sync)) -> GitFindings {
+    let repos = inspection.git_repos.iter().chain(&inspection.git_worktrees);
+    let mut findings = GitFindings {
+        unverified: inspection.incomplete || repos.clone().count() > MAX_GIT_STATUS_CHECKS,
+        ..GitFindings::default()
+    };
+    for repo in repos.take(MAX_GIT_STATUS_CHECKS) {
+        let checks: [(&[&str], &mut bool); 3] = [
+            (&["status", "--porcelain"], &mut findings.uncommitted),
+            (
+                &[
+                    "log",
+                    "--ignore-missing",
+                    "HEAD",
+                    "--branches",
+                    "--not",
+                    "--remotes",
+                    "--oneline",
+                    "-n",
+                    "1",
+                ],
+                &mut findings.unpushed,
+            ),
+            (&["stash", "list"], &mut findings.stashed),
+        ];
+        for (args, found) in checks {
+            match (!cancel()).then(|| git_has_output(repo, args)).flatten() {
+                Some(has_output) => *found |= has_output,
+                None => findings.unverified = true,
+            }
+        }
+    }
+    findings
+}
+
+/// Run a read-only Git command and report whether it printed anything; `None` if it failed.
+fn git_has_output(repo: &Path, args: &[&str]) -> Option<bool> {
     let mut cmd = Command::new("git");
-    cmd.args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(repo)
-        .args(["status", "--porcelain"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    cmd.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "log.showSignature=false",
+        "-C",
+    ])
+    .arg(repo)
+    .args(args)
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env_remove("GIT_DIR")
+    .env_remove("GIT_WORK_TREE")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    // Do not let a broken checkout fall through to a repository above it.
+    if let Some(parent) = repo.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
 
     #[cfg(windows)]
     {
@@ -436,41 +649,6 @@ fn check_git_dirty(repo: &Path) -> Option<bool> {
     has_output
 }
 
-fn latest_session_mtime(session_dir: &Path, session_meta: &Metadata) -> Option<u64> {
-    let mut latest = modified_secs(session_meta);
-    update_latest_children(session_dir, &mut latest);
-
-    let scratchpad = session_dir.join("scratchpad");
-    if let Ok(scratch_meta) = fs::symlink_metadata(&scratchpad)
-        && !scratch_meta.file_type().is_symlink()
-        && scratch_meta.file_type().is_dir()
-    {
-        latest = max_opt(latest, modified_secs(&scratch_meta));
-        update_latest_children(&scratchpad, &mut latest);
-    }
-
-    latest
-}
-
-fn update_latest_children(dir: &Path, latest: &mut Option<u64>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            *latest = max_opt(*latest, modified_secs(&meta));
-        }
-    }
-}
-
-fn max_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.max(y)),
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (None, None) => None,
-    }
-}
-
 fn collect_transcript_ids(
     claude_config_dir: Option<&Path>,
     encoded_project: &str,
@@ -524,7 +702,7 @@ fn build_session_subtitle(
     is_active: bool,
     latest_mtime: Option<u64>,
     now_secs: u64,
-    inspection: &SessionInspection,
+    inspection: &Inspection,
 ) -> String {
     if is_active {
         return "Running now".to_string();
@@ -551,9 +729,12 @@ fn build_session_subtitle(
                 "dependency copy",
                 "dependency copies",
             ));
-        } else {
+        } else if !inspection.incomplete {
             parts.push("no Git checkouts".to_string());
         }
+    }
+    if inspection.incomplete {
+        parts.push("not fully inspected".to_string());
     }
     parts.join(" · ")
 }
@@ -561,61 +742,86 @@ fn build_session_subtitle(
 fn build_session_explanation(
     is_active: bool,
     is_recent: bool,
-    inspection: &SessionInspection,
-    dirty_found: bool,
-    checked_repos: usize,
+    inspection: &Inspection,
+    findings: &GitFindings,
+    has_command: bool,
     has_transcript: bool,
 ) -> String {
+    let repos = inspection.git_repos.len();
+    let worktrees = inspection.git_worktrees.len();
     let mut explanation = if is_active {
         "This Claude Code session is currently running and cannot be moved.".to_string()
     } else if is_recent {
         "This Claude Code session changed within the last 24 hours and may still be in use."
             .to_string()
-    } else if !inspection.git_worktrees.is_empty() && inspection.git_repos.is_empty() {
-        if inspection.git_worktrees.len() == 1 {
+    } else if repos > 0 || worktrees > 0 {
+        let mut msg = if repos == 0 && has_command {
             "Contains a linked Git worktree. Remove it with `git worktree remove` so Git updates its metadata cleanly.".to_string()
         } else {
-            format!(
-                "Contains {} linked Git worktrees. Inspect and remove them cleanly with `git worktree remove`.",
-                inspection.git_worktrees.len()
-            )
-        }
-    } else if !inspection.git_repos.is_empty() {
-        let mut msg = format!(
-            "Contains {} inside a Claude session folder.",
-            count_label(inspection.git_repos.len(), "Git checkout", "Git checkouts")
-        );
-        if dirty_found {
-            msg.push_str(" Uncommitted changes were found in at least one checkout.");
-        } else if checked_repos > 0 {
-            msg.push_str(" No uncommitted changes were seen in the checked checkouts, but review before removing.");
-        } else {
-            msg.push_str(" Review before removing in case there is unpushed or uncommitted work.");
-        }
-        if !inspection.git_worktrees.is_empty() {
-            msg.push_str(&format!(
-                " Also contains {}.",
-                count_label(
-                    inspection.git_worktrees.len(),
+            let mut found = Vec::new();
+            if repos > 0 {
+                found.push(count_label(repos, "Git checkout", "Git checkouts"));
+            }
+            if worktrees > 0 {
+                found.push(count_label(
+                    worktrees,
                     "linked Git worktree",
-                    "linked Git worktrees"
+                    "linked Git worktrees",
+                ));
+            }
+            format!(
+                "Contains {} inside a Claude session folder.",
+                found.join(" and ")
+            )
+        };
+        let mut work = Vec::new();
+        if findings.uncommitted {
+            work.push("uncommitted changes");
+        }
+        if findings.unpushed {
+            work.push("commits that are not on any remote");
+        }
+        if findings.stashed {
+            work.push("stashes");
+        }
+        if !work.is_empty() {
+            msg.push_str(&format!(" Found {}.", work.join(", ")));
+        }
+        if findings.unverified {
+            msg.push_str(
+                " Not every checkout could be checked, so other unsaved work is unverified.",
+            );
+        } else if work.is_empty() {
+            msg.push_str(" No uncommitted changes, unpushed commits or stashes were found.");
+        }
+        msg.push_str(" Review before removing.");
+        msg
+    } else {
+        let mut msg = "Old Claude session scratch folder".to_string();
+        if inspection.node_modules_count > 0 {
+            msg.push_str(&format!(
+                " with {}",
+                count_label(
+                    inspection.node_modules_count,
+                    "dependency copy",
+                    "dependency copies"
                 )
             ));
         }
+        if !inspection.incomplete {
+            msg.push_str(if inspection.node_modules_count > 0 {
+                " and no Git checkouts"
+            } else {
+                " with no Git checkouts"
+            });
+        }
+        msg.push('.');
         msg
-    } else if inspection.node_modules_count > 0 {
-        format!(
-            "Old Claude session scratch folder with {} and no Git checkouts.",
-            count_label(
-                inspection.node_modules_count,
-                "dependency copy",
-                "dependency copies"
-            )
-        )
-    } else {
-        "Old Claude session scratch folder with no Git checkouts.".to_string()
     };
 
+    if inspection.incomplete && !is_active {
+        explanation.push_str(" Storage Saver could not look through all of this folder (it is very large, deeply nested or partly unreadable), so it may hold Git checkouts or recent files that were not seen.");
+    }
     if !has_transcript {
         explanation.push_str(" No matching transcript was found in ~/.claude/projects.");
     }
@@ -655,28 +861,25 @@ fn is_skipped_temp_name(lower: &str) -> bool {
         || SKIP_SUFFIXES.iter().any(|s| lower.ends_with(s))
 }
 
-fn is_regenerable_temp_cache(lower: &str) -> bool {
-    lower == "node-compile-cache"
-        || REGENERABLE_CACHE_PREFIXES
+/// Whether a temp folder is a known regenerable cache that holds no project.
+pub(super) fn is_safe_temp_cache(path: &Path, name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let numbered = |prefix: &str| {
+        lower
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let known = lower == "node-compile-cache"
+        || lower == "metro-cache"
+        || numbered("v8-compile-cache-")
+        || numbered("tsx-")
+        || lower
+            .strip_prefix("pytest-of-")
+            .is_some_and(|user| !user.is_empty());
+    known
+        && ![".git", "package.json", "Cargo.toml"]
             .iter()
-            .any(|p| lower.starts_with(p))
-}
-
-fn matches_claude_tmp(path: &Path, raw: Option<&Path>, canon: Option<&Path>) -> bool {
-    if raw.is_none() && canon.is_none() {
-        return false;
-    }
-    if let Some(target) = raw
-        && normalized_key(path) == target
-    {
-        return true;
-    }
-    if let Some(target) = canon
-        && canonical_key(path) == target
-    {
-        return true;
-    }
-    false
+            .any(|marker| fs::symlink_metadata(path.join(marker)).is_ok())
 }
 
 fn normalized_key(path: &Path) -> PathBuf {
@@ -782,44 +985,56 @@ mod tests {
             .as_secs();
         let future = now + 5 * DAY_SECS;
 
-        // Transcript only for sess-clean
-        fs::write(proj_transcripts.join("sess-clean.jsonl"), b"{}").unwrap();
+        // Transcript only for 00000000-0000-0000-0000-00000000000b
+        fs::write(
+            proj_transcripts.join("00000000-0000-0000-0000-00000000000b.jsonl"),
+            b"{}",
+        )
+        .unwrap();
 
         // Active session (our PID)
-        let active_dir = proj_tmp.join("sess-active");
+        let active_dir = proj_tmp.join("00000000-0000-0000-0000-00000000000a");
         fs::create_dir_all(&active_dir).unwrap();
+        fs::write(active_dir.join("notes"), b"x").unwrap();
         fs::write(
             claude_config.join("sessions/active.json"),
             format!(
-                r#"{{"sessionId":"sess-active","pid":{}}}"#,
+                r#"{{"sessionId":"00000000-0000-0000-0000-00000000000a","pid":{}}}"#,
                 std::process::id()
             ),
         )
         .unwrap();
 
         // Clean session with node_modules
-        let clean_dir = proj_tmp.join("sess-clean");
-        fs::create_dir_all(clean_dir.join("scratchpad/app/node_modules/pkg")).unwrap();
+        let clean_dir = proj_tmp.join("00000000-0000-0000-0000-00000000000b");
+        let modules = clean_dir
+            .join("scratchpad")
+            .join("app")
+            .join("node_modules");
+        fs::create_dir_all(modules.join("pkg")).unwrap();
 
         // Session with a single git worktree
-        let wt_dir = proj_tmp.join("sess-wt");
+        let wt_dir = proj_tmp.join("00000000-0000-0000-0000-00000000000c");
         let wt_checkout = wt_dir.join("worktree-a");
         fs::create_dir_all(&wt_checkout).unwrap();
+        let main_repo = root.join("main-repo");
+        let admin = main_repo.join(".git").join("worktrees").join("worktree-a");
+        fs::create_dir_all(&admin).unwrap();
         fs::write(
             wt_checkout.join(".git"),
-            "gitdir: /repo/.git/worktrees/worktree-a\n",
+            format!("gitdir: {}\n", admin.display()),
         )
         .unwrap();
 
         // Session with a git repo directory
-        let repo_dir = proj_tmp.join("sess-repo");
-        fs::create_dir_all(repo_dir.join("repo/.git")).unwrap();
+        let repo_dir = proj_tmp.join("00000000-0000-0000-0000-00000000000d");
+        fs::create_dir_all(repo_dir.join("repo").join(".git")).unwrap();
 
         let mut env = test_env(future);
         env.claude_config_dir = Some(claude_config);
         env.claude_tmp_dir = Some(claude_tmp);
 
-        let items = detect_temp(&env, &DevScanConfig::default());
+        let items = detect_temp(&env, &DevScanConfig::default(), &|| false);
         let find = |sid: &str| {
             items
                 .iter()
@@ -827,30 +1042,25 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing session {sid} in {items:?}"))
         };
 
-        let active = find("sess-active");
+        let active = find("00000000-0000-0000-0000-00000000000a");
         assert_eq!(active.safety, DevSafety::InUse);
         assert_eq!(active.reclaimable, ReclaimableSize::NotApplicable);
         assert_eq!(active.subtitle, "Running now");
 
-        let clean = find("sess-clean");
+        let clean = find("00000000-0000-0000-0000-00000000000b");
         assert_eq!(clean.title, "Claude session: demo");
         assert_eq!(clean.safety, DevSafety::Safe);
         assert_eq!(clean.reclaimable, ReclaimableSize::Measuring);
         assert!(clean.subtitle.contains("1 dependency copy"));
         assert!(!clean.explanation.contains("No matching transcript"));
 
-        let wt = find("sess-wt");
+        let wt = find("00000000-0000-0000-0000-00000000000c");
         assert_eq!(wt.safety, DevSafety::Command);
         assert_eq!(wt.reclaimable, ReclaimableSize::NotApplicable);
-        assert!(
-            wt.command
-                .as_deref()
-                .unwrap()
-                .starts_with("git worktree remove ")
-        );
+        assert!(wt.command.as_deref().unwrap().starts_with("git -C "));
         assert!(wt.explanation.contains("No matching transcript"));
 
-        let repo = find("sess-repo");
+        let repo = find("00000000-0000-0000-0000-00000000000d");
         assert_eq!(repo.safety, DevSafety::Review);
         assert_eq!(repo.reclaimable, ReclaimableSize::Measuring);
         assert!(repo.subtitle.contains("1 Git checkout"));
@@ -890,7 +1100,7 @@ mod tests {
             temp_min_bytes: 8192,
             ..DevScanConfig::default()
         };
-        let items = detect_temp(&env, &config);
+        let items = detect_temp(&env, &config, &|| false);
         let titles: HashSet<_> = items.iter().map(|i| i.title.as_str()).collect();
 
         assert!(!titles.contains("claude-501"));

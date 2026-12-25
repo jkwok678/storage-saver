@@ -58,6 +58,47 @@ pub(crate) struct Volume {
     pub(crate) error: Option<String>,
 }
 
+/// Where Claude Code's temp tree can be: `child` under `CLAUDE_CODE_TMPDIR` when that is set
+/// (along with the folder it names), otherwise `child` under each of the usual `bases`.
+pub(crate) fn claude_temp_dirs_in(
+    tmpdir: Option<&std::path::Path>,
+    child: &str,
+    bases: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
+    match tmpdir {
+        Some(dir) => vec![dir.to_path_buf(), dir.join(child)],
+        None => bases.iter().map(|base| base.join(child)).collect(),
+    }
+}
+
+/// `CLAUDE_CODE_TMPDIR`, when set to something.
+pub(crate) fn claude_tmpdir_var() -> Option<std::path::PathBuf> {
+    std::env::var_os("CLAUDE_CODE_TMPDIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 pub(crate) fn lowercase(path: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn claudes_temp_tree_is_a_child_of_the_tmpdir_variable() {
+        let dir = Path::new("scratch");
+        let base = PathBuf::from("tmp");
+        let bases = [base.clone()];
+        assert_eq!(
+            claude_temp_dirs_in(Some(dir), "claude-501", &bases),
+            [dir.to_path_buf(), dir.join("claude-501")]
+        );
+        assert_eq!(
+            claude_temp_dirs_in(None, "claude", &bases),
+            [base.join("claude")]
+        );
+    }
 }

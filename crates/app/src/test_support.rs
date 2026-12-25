@@ -1,6 +1,7 @@
 //! A backend with fixed answers, and a window to test a view in.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -47,6 +48,8 @@ pub struct FakeBackend {
     pub dev_events: Vec<DevScanEvent>,
     pub dev_error: Option<String>,
     pub dev_scans: AtomicUsize,
+    /// The extra project folders of each scan.
+    pub dev_roots: Mutex<Vec<Vec<PathBuf>>>,
     pub dev_stops: AtomicUsize,
     pub dev_trash_requests: Mutex<Vec<Vec<DevTrashRequest>>>,
     pub dev_trash_outcomes: Mutex<Option<Vec<DevTrashOutcome>>>,
@@ -148,10 +151,14 @@ impl Backend for FakeBackend {
 
     fn scan_developer(
         &self,
-        _: &DevScanConfig,
+        config: &DevScanConfig,
         on_event: &(dyn Fn(DevScanEvent) -> bool + Sync),
     ) -> Result<(), String> {
         self.dev_scans.fetch_add(1, Ordering::Relaxed);
+        self.dev_roots
+            .lock()
+            .unwrap()
+            .push(config.extra_project_roots.clone());
         for event in &self.dev_events {
             if !on_event(event.clone()) {
                 break;

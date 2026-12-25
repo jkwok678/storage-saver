@@ -1,23 +1,27 @@
 //! The Developer view: grouped cleanup recommendations with conservative sizing and Trash actions.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    FontWeight, Role, ScrollHandle, SharedString, Subscription, Task, TestSupportExt as _, Toggled,
-    Window, div, prelude::*, px, rgb,
+    FontWeight, PathPromptOptions, Role, ScrollHandle, SharedString, Subscription, Task,
+    TestSupportExt as _, Toggled, Window, div, prelude::*, px, rgb,
 };
 use storage_saver_core::dev::{
     DevGroup, DevItem, DevSafety, DevTrashOutcome, DevTrashRequest, DockerItem,
     DockerRemoveBatchResult, DockerRemoveRequest, DockerSection, DockerState, ReclaimableSize,
 };
 
+use super::prefs::Prefs;
 use super::scan::DevScan;
 use crate::ai::style::{RED, filled, primary};
 use crate::format::format_bytes;
@@ -27,6 +31,135 @@ use crate::state::{AppEvent, AppState};
 use crate::theme::{BLUE, GREY, palette};
 
 type ShowFile = Rc<dyn Fn(&Path, &App)>;
+
+/// Rows drawn at first, and added by each "Show more".
+pub(super) const ROW_PAGE: usize = 200;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SafetyFilter {
+    #[default]
+    All,
+    Safe,
+    Review,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum AgeFilter {
+    #[default]
+    Any,
+    Week,
+    Month,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Filters {
+    pub safety: SafetyFilter,
+    pub age: AgeFilter,
+}
+
+impl Filters {
+    fn matches(self, item: &DevItem, now: u64) -> bool {
+        let safe_enough = match self.safety {
+            SafetyFilter::All => true,
+            SafetyFilter::Safe => item.safety == DevSafety::Safe,
+            SafetyFilter::Review => item.safety == DevSafety::Review,
+        };
+        let days = match self.age {
+            AgeFilter::Any => return safe_enough,
+            AgeFilter::Week => 7,
+            AgeFilter::Month => 30,
+        };
+        // An unknown age only appears under "Any age".
+        safe_enough
+            && item
+                .modified
+                .is_some_and(|modified| now.saturating_sub(modified) >= days * 86_400)
+    }
+}
+
+/// What removing some items would free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Estimate {
+    /// Sum of the sizes that are known.
+    pub bytes: u64,
+    pub known: bool,
+    /// Some of `bytes` are only a maximum.
+    pub up_to: bool,
+    /// Items with no size.
+    pub unmeasured: usize,
+}
+
+impl Estimate {
+    fn add(&mut self, size: ReclaimableSize) {
+        let bytes = match size {
+            ReclaimableSize::AtLeast(n) => n,
+            ReclaimableSize::UpTo(n) => {
+                self.up_to = true;
+                n
+            }
+            ReclaimableSize::Measuring | ReclaimableSize::NotApplicable => {
+                self.unmeasured += 1;
+                return;
+            }
+        };
+        self.known = true;
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    fn bound(self) -> &'static str {
+        if self.up_to { "up to" } else { "at least" }
+    }
+
+    /// For items still selected. `scanning` says whether missing sizes may yet arrive.
+    pub(super) fn summary(self, scanning: bool) -> String {
+        let missing = (self.unmeasured > 0).then(|| {
+            if scanning {
+                format!("still measuring {}", self.unmeasured)
+            } else {
+                format!("size unknown for {}", self.unmeasured)
+            }
+        });
+        let known = self
+            .known
+            .then(|| format!("Frees {} {}", self.bound(), format_bytes(self.bytes)));
+        match (known, missing) {
+            (Some(known), Some(missing)) => format!("{known} · {missing}"),
+            (Some(known), None) => known,
+            (None, Some(missing)) => capitalized(&missing),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// For items already in the Trash.
+    pub(super) fn after_move(self, trash_name: &str) -> String {
+        let mut text = if self.known && self.bytes > 0 {
+            format!(
+                "Empty the {trash_name} to free {} {}.",
+                self.bound(),
+                format_bytes(self.bytes)
+            )
+        } else {
+            format!("Empty the {trash_name} to reclaim space.")
+        };
+        if self.unmeasured > 0 {
+            text.push_str(&format!(" Size unknown for {}.", self.unmeasured));
+        }
+        text
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeveloperEvent {
@@ -41,7 +174,7 @@ pub(super) enum CleanupMode {
     Done {
         moved: usize,
         failed: usize,
-        freed_floor: u64,
+        freed: Estimate,
     },
     DockerDone {
         removed: usize,
@@ -60,12 +193,16 @@ pub struct DeveloperView {
     pub(super) expanded: Option<String>,
     pub(super) copied_id: Option<String>,
     pub(super) mode: CleanupMode,
+    pub(super) filters: Filters,
+    /// How many of the largest rows are drawn.
+    row_limit: usize,
+    pub(super) prefs: Prefs,
     pub(super) reveal_error: Option<String>,
     pub(super) open_docker_error: Option<String>,
     /// Shows a file or folder in the file manager. Tests replace it.
     pub(super) show_file: ShowFile,
     reveal_task: Task<()>,
-    trash_task: Task<()>,
+    folder_task: Task<()>,
     open_docker_task: Task<()>,
     scroll: ScrollHandle,
     _subscriptions: [Subscription; 2],
@@ -76,9 +213,19 @@ impl EventEmitter<DeveloperEvent> for DeveloperView {}
 impl DeveloperView {
     pub fn new(state: Entity<AppState>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let backend = state.read(cx).backend();
-        let scan = cx.new(|_| DevScan::new(backend));
+        let prefs = Prefs::load();
+        let roots = prefs.project_roots().to_vec();
+        let scan = cx.new(|_| {
+            let mut scan = DevScan::new(backend);
+            scan.set_project_roots(roots);
+            scan
+        });
         let subscriptions = [
-            cx.observe(&scan, |_, _, cx| cx.notify()),
+            cx.observe(&scan, |this, _, cx| {
+                // A scan drops items too small to list.
+                this.prune_selected(cx);
+                cx.notify();
+            }),
             cx.subscribe(&state, |this, _, event, cx| {
                 if let AppEvent::Trashed(path) = event {
                     this.scan.update(cx, |scan, cx| scan.forget(path, cx));
@@ -95,11 +242,14 @@ impl DeveloperView {
             expanded: None,
             copied_id: None,
             mode: CleanupMode::Idle,
+            filters: Filters::default(),
+            row_limit: ROW_PAGE,
+            prefs,
             reveal_error: None,
             open_docker_error: None,
             show_file: Rc::new(|path, cx| cx.reveal_path(path)),
             reveal_task: Task::ready(()),
-            trash_task: Task::ready(()),
+            folder_task: Task::ready(()),
             open_docker_task: Task::ready(()),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -116,6 +266,7 @@ impl DeveloperView {
         self.reveal_error = None;
         self.open_docker_error = None;
         self.mode = CleanupMode::Idle;
+        self.row_limit = ROW_PAGE;
         self.scan.update(cx, |scan, cx| scan.start(cx));
     }
 
@@ -179,9 +330,33 @@ impl DeveloperView {
         }
     }
 
+    /// The current group's items that pass the filters, largest first.
+    fn filtered_items<'a>(&self, cx: &'a App) -> Vec<&'a DevItem> {
+        let now = now_secs();
+        let mut items = self.scan.read(cx).group_items(self.group);
+        items.retain(|item| self.filters.matches(item, now));
+        items
+    }
+
+    /// The rows drawn, and how many are held back. Selected and failed rows are always drawn.
+    fn visible_items<'a>(&self, cx: &'a App) -> (Vec<&'a DevItem>, usize) {
+        let scan = self.scan.read(cx);
+        let mut items = self.filtered_items(cx);
+        let total = items.len();
+        let mut position = 0;
+        items.retain(|item| {
+            position += 1;
+            position <= self.row_limit
+                || self.selected.contains(&item.id)
+                || scan.move_error(&item.id).is_some()
+        });
+        let hidden = total - items.len();
+        (items, hidden)
+    }
+
     fn selected_in_group<'a>(&self, cx: &'a App) -> Vec<&'a DevItem> {
         let scan = self.scan.read(cx);
-        scan.group_items(self.group)
+        self.filtered_items(cx)
             .into_iter()
             .filter(|item| {
                 item.safety.selectable()
@@ -208,6 +383,7 @@ impl DeveloperView {
             return;
         }
         self.group = group;
+        self.row_limit = ROW_PAGE;
         self.expanded = None;
         self.copied_id = None;
         self.reveal_error = None;
@@ -219,6 +395,81 @@ impl DeveloperView {
             self.mode = CleanupMode::Idle;
         }
         self.scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+    fn set_filters(&mut self, filters: Filters, cx: &mut Context<Self>) {
+        if self.mode == CleanupMode::Moving || self.filters == filters {
+            return;
+        }
+        self.filters = filters;
+        self.row_limit = ROW_PAGE;
+        self.expanded = None;
+        self.mode = CleanupMode::Idle;
+        // Nothing out of sight may stay selected, in this group or another.
+        let now = now_secs();
+        let scan = self.scan.read(cx);
+        self.selected.retain(|id| {
+            scan.item_by_id(id)
+                .is_some_and(|item| filters.matches(item, now))
+        });
+        self.scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+    pub(super) fn show_more(&mut self, cx: &mut Context<Self>) {
+        self.row_limit += ROW_PAGE;
+        cx.notify();
+    }
+
+    fn add_folders(&mut self, cx: &mut Context<Self>) {
+        if self.mode == CleanupMode::Moving {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        self.folder_task = cx.spawn(async move |this, cx| {
+            let chosen = paths.await;
+            this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(folders))) => {
+                    let mut added = false;
+                    for folder in folders {
+                        added |= this.prefs.add_project_root(folder);
+                    }
+                    if added {
+                        this.rescan_folders(cx);
+                    }
+                }
+                Ok(Err(error)) => {
+                    this.reveal_error = Some(error.to_string());
+                    cx.notify();
+                }
+                Ok(Ok(None)) | Err(_) => {}
+            })
+            .ok();
+        });
+    }
+
+    fn remove_folder(&mut self, folder: &PathBuf, cx: &mut Context<Self>) {
+        if self.mode == CleanupMode::Moving {
+            return;
+        }
+        self.prefs.remove_project_root(folder);
+        self.rescan_folders(cx);
+    }
+
+    fn rescan_folders(&mut self, cx: &mut Context<Self>) {
+        let roots = self.prefs.project_roots().to_vec();
+        self.scan
+            .update(cx, |scan, _| scan.set_project_roots(roots));
+        // A move under way keeps its list; the next scan searches the new folders.
+        if self.mode != CleanupMode::Moving {
+            self.start(cx);
+        }
         cx.notify();
     }
 
@@ -288,7 +539,8 @@ impl DeveloperView {
         }
         let safe_ids: Vec<String> = {
             let scan = self.scan.read(cx);
-            scan.group_items(self.group)
+            self.visible_items(cx)
+                .0
                 .into_iter()
                 .filter(|item| item.safety == DevSafety::Safe && !scan.is_moved(&item.id))
                 .map(|item| item.id.clone())
@@ -365,28 +617,21 @@ impl DeveloperView {
             self.confirm_docker_remove(cx);
             return;
         }
-        let targets: Vec<(DevTrashRequest, Option<u64>)> = {
-            let scan = self.scan.read(cx);
-            scan.group_items(self.group)
-                .into_iter()
-                .filter(|item| {
-                    item.safety.selectable()
-                        && !scan.is_moved(&item.id)
-                        && self.selected.contains(&item.id)
-                })
-                .filter_map(|item| {
-                    let path = item.path.clone()?;
-                    Some((
-                        DevTrashRequest {
-                            id: item.id.clone(),
-                            path,
-                            kind: item.kind.clone(),
-                        },
-                        item.reclaimable.conservative_bytes(),
-                    ))
-                })
-                .collect()
-        };
+        let targets: Vec<(DevTrashRequest, ReclaimableSize)> = self
+            .selected_in_group(cx)
+            .into_iter()
+            .filter_map(|item| {
+                let path = item.path.clone()?;
+                Some((
+                    DevTrashRequest {
+                        id: item.id.clone(),
+                        path,
+                        kind: item.kind.clone(),
+                    },
+                    item.reclaimable,
+                ))
+            })
+            .collect();
         if targets.is_empty() {
             self.mode = CleanupMode::Idle;
             cx.notify();
@@ -400,10 +645,10 @@ impl DeveloperView {
         };
         let backend = self.state.read(cx).backend();
         let mut requests = Vec::with_capacity(targets.len());
-        let mut freed_by_id = HashMap::with_capacity(targets.len());
-        for (req, floor) in targets {
-            freed_by_id.insert(req.id.clone(), floor);
-            requests.push(req);
+        let mut sizes = HashMap::with_capacity(targets.len());
+        for (request, size) in targets {
+            sizes.insert(request.id.clone(), size);
+            requests.push(request);
         }
 
         self.mode = CleanupMode::Moving;
@@ -414,19 +659,31 @@ impl DeveloperView {
             let _moving = moving;
             backend.trash_dev_items(&requests)
         });
-        self.trash_task = cx.spawn(async move |this, cx| {
+        // Not held by the view, so that leaving the tab cannot cancel the move or lose it.
+        let (state, view) = (self.state.clone(), cx.weak_entity());
+        App::spawn(cx, async move |cx| {
             let outcomes = job.await;
-            this.update(cx, |this, cx| {
-                this.finish_trash(outcomes, freed_by_id, cx);
-            })
-            .ok();
-        });
+            let trashed: Vec<String> = outcomes
+                .iter()
+                .filter(|outcome| outcome.result.is_ok())
+                .map(|outcome| outcome.path.clone())
+                .collect();
+            // First, so the rows are marked as moved before they hear of it from the state.
+            view.update(cx, |this, cx| this.finish_trash(outcomes, sizes, cx))
+                .ok();
+            state.update(cx, |state, cx| {
+                for path in trashed {
+                    state.item_trashed(&path, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn finish_trash(
         &mut self,
         outcomes: Vec<DevTrashOutcome>,
-        freed_by_id: HashMap<String, Option<u64>>,
+        sizes: HashMap<String, ReclaimableSize>,
         cx: &mut Context<Self>,
     ) {
         self.scan
@@ -434,36 +691,27 @@ impl DeveloperView {
 
         let mut moved = 0usize;
         let mut failed = 0usize;
-        let mut freed_floor = 0u64;
-        let mut trashed_paths = Vec::new();
+        let mut freed = Estimate::default();
         for outcome in outcomes {
             match outcome.result {
-                Ok(info) => {
+                Ok(_) => {
                     moved += 1;
                     self.selected.remove(&outcome.id);
-                    let floor = freed_by_id
-                        .get(&outcome.id)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(info.freed_bytes);
-                    freed_floor = freed_floor.saturating_add(floor);
-                    trashed_paths.push(outcome.path);
+                    if let Some(&size) = sizes.get(&outcome.id) {
+                        freed.add(size);
+                    }
                 }
                 Err(_) => {
                     failed += 1;
                 }
             }
         }
-        for path in trashed_paths {
-            self.state
-                .update(cx, |state, cx| state.item_trashed(&path, cx));
-        }
         self.expanded = None;
         self.copied_id = None;
         self.mode = CleanupMode::Done {
             moved,
             failed,
-            freed_floor,
+            freed,
         };
         cx.notify();
     }
@@ -497,13 +745,15 @@ impl DeveloperView {
             let _moving = moving;
             backend.remove_docker_items(&requests)
         });
-        self.trash_task = cx.spawn(async move |this, cx| {
+        // As for the Trash, the removal outlives the view.
+        let (state, view) = (self.state.clone(), cx.weak_entity());
+        App::spawn(cx, async move |cx| {
             let result = job.await;
-            this.update(cx, |this, cx| {
-                this.finish_docker_remove(result, cx);
-            })
-            .ok();
-        });
+            view.update(cx, |this, cx| this.finish_docker_remove(result, cx))
+                .ok();
+            state.update(cx, |state, cx| state.refresh_summary(cx));
+        })
+        .detach();
     }
 
     fn finish_docker_remove(&mut self, result: DockerRemoveBatchResult, cx: &mut Context<Self>) {
@@ -535,15 +785,26 @@ impl DeveloperView {
     }
 
     fn heading(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (scanning, scanned, scan_error) = {
+        let (scanning, scanned, stopped, scan_error) = {
             let scan = self.scan.read(cx);
-            (scan.scanning(), scan.scanned(), scan.error.clone())
+            (
+                scan.scanning(),
+                scan.scanned(),
+                scan.stopped(),
+                scan.error.clone(),
+            )
         };
         let error = self.reveal_error.clone().or(scan_error);
         let moving = self.mode == CleanupMode::Moving;
 
         let (failed, status_text, show_spinner) = if let Some(err) = error {
             (true, err, false)
+        } else if stopped {
+            (
+                false,
+                "Scan stopped · showing what was found".to_string(),
+                false,
+            )
         } else if scanning || !scanned {
             (
                 false,
@@ -584,6 +845,7 @@ impl DeveloperView {
                     .child(
                         div()
                             .id("status")
+                            .test_support()
                             .role(Role::Status)
                             .aria_label(status_label.clone())
                             .flex()
@@ -1069,11 +1331,7 @@ impl DeveloperView {
                 .text_color(rgb(palette(cx).moved))
                 .child("✓ Removed")
         } else if let Some(err) = remove_error {
-            div()
-                .truncate()
-                .text_size(px(11.5))
-                .text_color(rgb(palette(cx).delete))
-                .child(err)
+            div().text_size(px(11.5)).child(row_error(idx, err, cx))
         } else {
             div()
                 .truncate()
@@ -1088,7 +1346,7 @@ impl DeveloperView {
             .unwrap_or_else(|| "–".into());
         let reclaimable_label = if selectable {
             item.reclaimable_bytes
-                .map(|r| format!("frees {}+", format_bytes(r)))
+                .map(|r| format!("frees up to {}", format_bytes(r)))
         } else {
             None
         };
@@ -1275,14 +1533,10 @@ impl DeveloperView {
         let (selected_count, selected_titles, reclaimable_sum) = {
             let selected_items = self.selected_docker_items(cx);
             let selected_count = selected_items.len();
-            let mut titles: Vec<String> = selected_items
+            let titles: Vec<String> = selected_items
                 .iter()
-                .take(4)
                 .map(|item| item.title.clone())
                 .collect();
-            if selected_count > 4 {
-                titles.push("…".to_string());
-            }
             let sum: u64 = selected_items
                 .iter()
                 .map(|item| item.reclaimable_bytes.unwrap_or(0))
@@ -1304,14 +1558,26 @@ impl DeveloperView {
         match self.mode {
             CleanupMode::Confirm => {
                 let (bg, border) = palette(cx).confirm;
-                let detail = if selected_titles.is_empty() {
-                    format!("Docker items do not go to the {trash_name} and cannot be restored.")
-                } else {
-                    format!(
-                        "{}. Docker items do not go to the {trash_name} and cannot be restored.",
-                        selected_titles.join(", ")
-                    )
-                };
+                let detail =
+                    format!("Docker items do not go to the {trash_name} and cannot be restored.");
+                let names = selected_titles.into_iter().enumerate().map(|(idx, title)| {
+                    div()
+                        .id(("confirm-name", idx))
+                        .test_support()
+                        .role(Role::ListItem)
+                        .aria_label(title.clone())
+                        .child(title)
+                });
+                let names = div()
+                    .id("confirm-names")
+                    .role(Role::List)
+                    .aria_label("Items to remove")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(96.0))
+                    .overflow_y_scroll()
+                    .text_size(px(11.5))
+                    .children(names);
                 base.bg(rgb(bg))
                     .border_color(rgb(border))
                     .child(
@@ -1328,6 +1594,7 @@ impl DeveloperView {
                                         count_label(selected_count)
                                     )),
                             )
+                            .child(names)
                             .child(
                                 div()
                                     .text_size(px(11.5))
@@ -1460,14 +1727,21 @@ impl DeveloperView {
     }
 
     fn group_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (scanning, items, has_safe) = {
+        let (scanning, stopped, items, hidden, group_empty, has_safe) = {
             let scan = self.scan.read(cx);
-            let group_items = scan.group_items(self.group);
-            let has_safe = group_items
+            let (visible, hidden) = self.visible_items(cx);
+            let has_safe = visible
                 .iter()
                 .any(|item| item.safety == DevSafety::Safe && !scan.is_moved(&item.id));
-            let cloned: Vec<DevItem> = group_items.into_iter().cloned().collect();
-            (scan.scanning(), cloned, has_safe)
+            let cloned: Vec<DevItem> = visible.into_iter().cloned().collect();
+            (
+                scan.scanning(),
+                scan.stopped(),
+                cloned,
+                hidden,
+                !scan.items().iter().any(|item| item.group == self.group),
+                has_safe,
+            )
         };
         let moving = self.mode == CleanupMode::Moving;
 
@@ -1514,18 +1788,38 @@ impl DeveloperView {
                 .text_center()
                 .text_size(px(12.5))
                 .text_color(cx.theme().muted_foreground)
-                .child(if scanning {
+                .child(if !group_empty {
+                    "No items match these filters."
+                } else if scanning {
                     "Scanning…"
+                } else if stopped {
+                    "Nothing was found here before the scan stopped."
                 } else {
                     "No items found in this group."
                 })
                 .into_any_element()
         } else {
-            let rows: Vec<_> = items
+            let mut rows: Vec<AnyElement> = items
                 .iter()
                 .enumerate()
-                .map(|(idx, item)| self.row(idx, item, cx))
+                .map(|(idx, item)| self.row(idx, item, cx).into_any_element())
                 .collect();
+            if hidden > 0 {
+                rows.push(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .py(px(8.0))
+                        .child(
+                            Button::new("show-more")
+                                .link()
+                                .compact()
+                                .label(format!("Show more ({hidden} not shown)"))
+                                .on_click(cx.listener(|this, _, _, cx| this.show_more(cx))),
+                        )
+                        .into_any_element(),
+                );
+            }
             div()
                 .id("dev-items")
                 .role(Role::List)
@@ -1537,11 +1831,15 @@ impl DeveloperView {
                 .into_any_element()
         };
 
+        let folders = (self.group == DevGroup::Projects).then(|| self.folders(cx));
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(top_bar)
+            .child(self.filter_bar(cx))
+            .children(folders)
             .child(
                 div()
                     .flex_1()
@@ -1551,6 +1849,132 @@ impl DeveloperView {
                     .vertical_scrollbar(&self.scroll),
             )
             .child(self.footer(cx))
+    }
+
+    fn filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let filters = self.filters;
+        let moving = self.mode == CleanupMode::Moving;
+        let choice = |id: &'static str, label: &'static str, next: Filters| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .label(label)
+                .role(Role::Tab)
+                .selected(next == filters)
+                .aria_selected(next == filters)
+                .disabled(moving)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_filters(next, cx)))
+        };
+        let segmented = |id: &'static str, label: &'static str, choices: [Button; 3]| {
+            div()
+                .id(id)
+                .role(Role::TabList)
+                .aria_label(label)
+                .flex()
+                .gap(px(2.0))
+                .p(px(2.0))
+                .rounded(px(7.0))
+                .bg(rgb(palette(cx).tab_track))
+                .children(choices)
+        };
+        let safety = |safety| Filters { safety, ..filters };
+        let age = |age| Filters { age, ..filters };
+
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(segmented(
+                "safety-filter",
+                "Safety",
+                [
+                    choice("filter-all", "All", safety(SafetyFilter::All)),
+                    choice("filter-safe", "Safe", safety(SafetyFilter::Safe)),
+                    choice("filter-review", "Review", safety(SafetyFilter::Review)),
+                ],
+            ))
+            .child(segmented(
+                "age-filter",
+                "Age",
+                [
+                    choice("age-any", "Any age", age(AgeFilter::Any)),
+                    choice("age-week", "7+ days", age(AgeFilter::Week)),
+                    choice("age-month", "30+ days", age(AgeFilter::Month)),
+                ],
+            ))
+    }
+
+    /// The folders added to the project search.
+    fn folders(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let moving = self.mode == CleanupMode::Moving;
+        let rows: Vec<_> = self
+            .prefs
+            .project_roots()
+            .iter()
+            .enumerate()
+            .map(|(idx, folder)| {
+                let remove = folder.clone();
+                let shown = folder.display().to_string();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id(("root", idx))
+                            .test_support()
+                            .role(Role::Label)
+                            .aria_label(shown.clone())
+                            .min_w_0()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(shown),
+                    )
+                    .child(
+                        Button::new(("remove-root", idx))
+                            .link()
+                            .compact()
+                            .xsmall()
+                            .label("Remove")
+                            .disabled(moving)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_folder(&remove, cx);
+                            })),
+                    )
+            })
+            .collect();
+
+        div()
+            .id("project-folders")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(2.0))
+            .max_h(px(110.0))
+            .overflow_y_scroll()
+            .px(px(12.0))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .text_size(px(12.0))
+            .children(rows)
+            .child(
+                div().flex().child(
+                    Button::new("add-folder")
+                        .link()
+                        .compact()
+                        .xsmall()
+                        .label("Add folder…")
+                        .disabled(moving)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_folders(cx))),
+                ),
+            )
     }
 
     fn row(&self, idx: usize, item: &DevItem, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1589,11 +2013,8 @@ impl DeveloperView {
                 .text_color(rgb(palette(cx).moved))
                 .child(format!("✓ Moved to {}", os.trash_name()))
         } else if let Some(err) = move_error {
-            div()
-                .truncate()
-                .text_size(px(11.5))
-                .text_color(rgb(palette(cx).delete))
-                .child(err)
+            // Wraps, so the whole reason shows without opening the row.
+            div().text_size(px(11.5)).child(row_error(idx, err, cx))
         } else {
             div()
                 .truncate()
@@ -1610,7 +2031,10 @@ impl DeveloperView {
             match item.reclaimable {
                 ReclaimableSize::AtLeast(n) => Some(format!("frees {}+", format_bytes(n))),
                 ReclaimableSize::UpTo(n) => Some(format!("up to {}", format_bytes(n))),
-                ReclaimableSize::Measuring => Some("measuring…".into()),
+                ReclaimableSize::Measuring if self.scan.read(cx).scanning() => {
+                    Some("measuring…".into())
+                }
+                ReclaimableSize::Measuring => Some("size unknown".into()),
                 ReclaimableSize::NotApplicable => None,
             }
         } else {
@@ -1822,37 +2246,17 @@ impl DeveloperView {
 
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let trash_name = Os::current().trash_name();
-        let (selected_count, review_count, floor, has_known, has_measuring) = {
+        let (selected_count, review_count, estimate) = {
             let selected_items = self.selected_in_group(cx);
-            let selected_count = selected_items.len();
-            let review_count = selected_items
-                .iter()
-                .filter(|item| item.safety == DevSafety::Review)
-                .count();
-            let mut floor = 0u64;
-            let mut has_known = false;
-            let mut has_measuring = false;
+            let mut estimate = Estimate::default();
+            let mut review_count = 0;
             for item in &selected_items {
-                match item.reclaimable.conservative_bytes() {
-                    Some(n) => {
-                        has_known = true;
-                        floor = floor.saturating_add(n);
-                    }
-                    None => {
-                        if item.reclaimable == ReclaimableSize::Measuring {
-                            has_measuring = true;
-                        }
-                    }
-                }
+                estimate.add(item.reclaimable);
+                review_count += usize::from(item.safety == DevSafety::Review);
             }
-            (
-                selected_count,
-                review_count,
-                floor,
-                has_known,
-                has_measuring,
-            )
+            (selected_items.len(), review_count, estimate)
         };
+        let summary = estimate.summary(self.scan.read(cx).scanning());
 
         let base = div()
             .flex()
@@ -1897,7 +2301,8 @@ impl DeveloperView {
                                     .text_size(px(11.5))
                                     .text_color(cx.theme().muted_foreground)
                                     .child(detail),
-                            ),
+                            )
+                            .child(estimate_line(summary, cx)),
                     )
                     .child(
                         div()
@@ -1939,7 +2344,7 @@ impl DeveloperView {
             CleanupMode::Done {
                 moved,
                 failed,
-                freed_floor,
+                freed,
             } => {
                 let (headline, color) = if moved > 0 {
                     let mut text = format!("✓ Moved {} to {trash_name}", count_label(moved));
@@ -1955,13 +2360,8 @@ impl DeveloperView {
                 } else {
                     ("No items moved".to_string(), rgb(GREY))
                 };
-                let subtitle = if moved > 0 && freed_floor > 0 {
-                    format!(
-                        "Empty the {trash_name} to free at least {}.",
-                        format_bytes(freed_floor)
-                    )
-                } else if moved > 0 {
-                    format!("Empty the {trash_name} to reclaim space.")
+                let subtitle = if moved > 0 {
+                    freed.after_move(trash_name)
                 } else {
                     "See the error on each item above.".to_string()
                 };
@@ -1993,13 +2393,6 @@ impl DeveloperView {
                             .child("Select items to clean up"),
                     )
                 } else {
-                    let summary = if has_known {
-                        Some(format!("Frees at least {}", format_bytes(floor)))
-                    } else if has_measuring {
-                        Some("Reclaimable size measuring…".to_string())
-                    } else {
-                        None
-                    };
                     base.border_color(cx.theme().border)
                         .child(
                             div()
@@ -2011,12 +2404,7 @@ impl DeveloperView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(format!("{} selected", count_label(selected_count))),
                                 )
-                                .children(summary.map(|text| {
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(text)
-                                })),
+                                .child(estimate_line(summary, cx)),
                         )
                         .child(
                             filled(Button::new("ask-trash").small(), RED, 0xd70015, cx)
@@ -2031,6 +2419,28 @@ impl DeveloperView {
 
 fn small(id: impl Into<ElementId>) -> Button {
     Button::new(id).xsmall().h(px(24.0)).px(px(8.0))
+}
+
+fn estimate_line(summary: String, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("estimate")
+        .test_support()
+        .role(Role::Label)
+        .aria_label(SharedString::from(summary.clone()))
+        .text_size(px(11.5))
+        .text_color(cx.theme().muted_foreground)
+        .child(summary)
+}
+
+/// Why this row could not be removed.
+fn row_error(idx: usize, error: String, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id(("row-error", idx))
+        .test_support()
+        .role(Role::Label)
+        .aria_label(SharedString::from(error.clone()))
+        .text_color(rgb(palette(cx).delete))
+        .child(error)
 }
 
 fn count_label(count: usize) -> String {

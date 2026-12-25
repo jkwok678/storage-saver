@@ -474,6 +474,60 @@ fn holds_credentials_under_blocks_ancestors_descendants_and_env_overrides() {
 }
 
 #[test]
+fn claude_memory_and_the_folders_holding_it_are_protected() {
+    use super::trash::holds_claude_memory;
+
+    let temp = TempDir::new();
+    let claude = temp.0.join("claude");
+    let projects = claude.join("projects");
+    let with = projects.join("with-memory");
+    let without = projects.join("without");
+    fs::create_dir_all(with.join("memory")).unwrap();
+    fs::create_dir_all(with.join("session")).unwrap();
+    fs::create_dir_all(&without).unwrap();
+    fs::write(with.join("t.jsonl"), b"{}").unwrap();
+    let dirs = [claude.clone()];
+
+    for path in [
+        temp.0.clone(),
+        claude.clone(),
+        projects.clone(),
+        with.clone(),
+        with.join("memory"),
+        with.join("Memory").join("MEMORY.md"),
+        with.join("memory").join("topic.md"),
+    ] {
+        assert!(holds_claude_memory(&path, &dirs), "{}", path.display());
+    }
+    for path in [
+        with.join("t.jsonl"),
+        with.join("session"),
+        without.clone(),
+        claude.join("cache"),
+        temp.0.join("claude-old"),
+    ] {
+        assert!(!holds_claude_memory(&path, &dirs), "{}", path.display());
+    }
+
+    fs::remove_dir_all(with.join("memory")).unwrap();
+    assert!(!holds_claude_memory(&projects, &dirs));
+    assert!(!holds_claude_memory(&with, &dirs));
+}
+
+#[test]
+fn ai_tool_sign_ins_and_settings_cannot_be_trashed() {
+    let home = platform::home_dir().unwrap();
+    for path in [
+        home.join(".gemini").join("oauth_creds.json"),
+        home.join(".gemini").join("google_accounts.json"),
+        home.join(".gemini").join("settings.json"),
+        home.join(".config").join("opencode").join("opencode.json"),
+    ] {
+        assert!(is_protected_path(&path), "{}", path.display());
+    }
+}
+
+#[test]
 fn docker_disk_images_are_protected() {
     use super::trash::is_protected_docker_image;
 

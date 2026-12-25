@@ -188,9 +188,25 @@ pub(crate) fn notable_locations() -> Vec<Notable> {
     .collect()
 }
 
+/// Claude Code's temp tree, `claude-<uid>`, and the folder `CLAUDE_CODE_TMPDIR` names.
+pub(crate) fn claude_temp_dirs(tmpdir: Option<&Path>) -> Vec<PathBuf> {
+    // SAFETY: `getuid` has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    super::claude_temp_dirs_in(
+        tmpdir,
+        &format!("claude-{uid}"),
+        &["/private/tmp".into(), "/tmp".into()],
+    )
+}
+
 /// Keys and sign-ins under the home folder, besides those every system shares.
-pub(crate) const CREDENTIAL_PATHS: &[&str] =
-    &["Library/Keychains", "Library/Containers/com.docker.docker"];
+pub(crate) const CREDENTIAL_PATHS: &[&str] = &[
+    "Library/Keychains",
+    "Library/Containers/com.docker.docker",
+    // Cursor keeps its sign-in and chats in global storage.
+    "Library/Application Support/Cursor/User/globalStorage",
+    "Library/Application Support/Cursor/User/settings.json",
+];
 
 /// Personal data under the home folder the advisor has no reason to open.
 pub(crate) const PRIVATE_PATHS: &[&str] = &[
@@ -203,6 +219,7 @@ pub(crate) const PRIVATE_PATHS: &[&str] = &[
     "Library/Application Support/BraveSoftware",
     "Library/Application Support/Microsoft Edge",
     "Library/Application Support/Arc",
+    "Library/Application Support/Cursor/User",
 ];
 
 /// Folders under home that apps fill again on their own, safe to delete as a whole.

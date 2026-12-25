@@ -1,6 +1,8 @@
 //! Tracks developer cleanup items and Trash outcomes, live while the walk runs.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_channel::Sender;
@@ -21,7 +23,9 @@ static WALKING: Mutex<()> = Mutex::new(());
 pub(super) struct DevScan {
     backend: Arc<dyn Backend>,
     config: DevScanConfig,
-    pub items: Vec<DevItem>,
+    items: Vec<DevItem>,
+    /// Where each id sits in `items`.
+    index: HashMap<String, usize>,
     pub error: Option<String>,
     pub moved: HashMap<String, TrashOutcome>,
     pub move_errors: HashMap<String, String>,
@@ -30,6 +34,8 @@ pub(super) struct DevScan {
     pub docker_removed: HashSet<String>,
     pub docker_remove_errors: HashMap<String, String>,
     scanned: bool,
+    /// The user ended the last scan early.
+    stopped: bool,
     /// Set while scanning. Dropping it closes the event channel, which stops the walk behind it.
     task: Option<Task<()>>,
     docker_task: Option<Task<()>>,
@@ -41,6 +47,7 @@ impl DevScan {
             backend,
             config: DevScanConfig::default(),
             items: Vec::new(),
+            index: HashMap::new(),
             error: None,
             moved: HashMap::new(),
             move_errors: HashMap::new(),
@@ -49,6 +56,7 @@ impl DevScan {
             docker_removed: HashSet::new(),
             docker_remove_errors: HashMap::new(),
             scanned: false,
+            stopped: false,
             task: None,
             docker_task: None,
         }
@@ -62,9 +70,28 @@ impl DevScan {
         self.scanned
     }
 
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    pub(super) fn items(&self) -> &[DevItem] {
+        &self.items
+    }
+
+    /// Folders to search for projects besides the usual ones. Used from the next scan.
+    pub(super) fn set_project_roots(&mut self, roots: Vec<PathBuf>) {
+        self.config.extra_project_roots = roots;
+    }
+
+    pub(super) fn clear_items(&mut self) {
+        self.items.clear();
+        self.index.clear();
+    }
+
     /// Scan developer locations from nothing, replacing any scan still running.
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
-        self.items.clear();
+        self.clear_items();
+        self.stopped = false;
         self.error = None;
         self.moved.clear();
         self.move_errors.clear();
@@ -80,6 +107,9 @@ impl DevScan {
             while let Ok(event) = received.recv().await {
                 let applied = this.update(cx, |this, cx| {
                     this.apply(event);
+                    while let Ok(event) = received.try_recv() {
+                        this.apply(event);
+                    }
                     cx.notify();
                 });
                 if applied.is_err() {
@@ -99,7 +129,9 @@ impl DevScan {
 
     /// Ends the scan and keeps what it found.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
-        self.task = None;
+        if self.task.take().is_some() {
+            self.stopped = true;
+        }
         cx.notify();
     }
 
@@ -107,7 +139,8 @@ impl DevScan {
         match event {
             DevScanEvent::Discovered { items } => {
                 for item in items {
-                    if !self.items.iter().any(|existing| existing.id == item.id) {
+                    if let Entry::Vacant(slot) = self.index.entry(item.id.clone()) {
+                        slot.insert(self.items.len());
                         self.items.push(item);
                     }
                 }
@@ -117,11 +150,13 @@ impl DevScan {
                 allocated_bytes,
                 reclaimable,
             } => {
-                if let Some(pos) = self.items.iter().position(|item| item.id == id) {
-                    if self.items[pos].kind == DevItemKind::TempEntry
-                        && allocated_bytes < self.config.temp_min_bytes
-                    {
-                        self.items.remove(pos);
+                if let Some(&pos) = self.index.get(&id) {
+                    let temp = matches!(
+                        self.items[pos].kind,
+                        DevItemKind::TempEntry | DevItemKind::ClaudeTempSession { .. }
+                    );
+                    if temp && allocated_bytes < self.config.temp_min_bytes {
+                        self.remove_at(pos);
                     } else {
                         self.items[pos].allocated_bytes = Some(allocated_bytes);
                         self.items[pos].reclaimable = reclaimable;
@@ -129,6 +164,15 @@ impl DevScan {
                 }
             }
             DevScanEvent::Done => self.scanned = true,
+        }
+    }
+
+    /// Order does not matter, as `group_items` sorts.
+    fn remove_at(&mut self, pos: usize) {
+        let removed = self.items.swap_remove(pos);
+        self.index.remove(&removed.id);
+        if let Some(moved) = self.items.get(pos) {
+            self.index.insert(moved.id.clone(), pos);
         }
     }
 
@@ -144,6 +188,12 @@ impl DevScan {
             };
             !os.is_within(path, trashed)
         });
+        self.index = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(pos, item)| (item.id.clone(), pos))
+            .collect();
         cx.notify();
     }
 
@@ -274,6 +324,7 @@ impl DevScan {
                 .cmp(&b_synthetic_keep)
                 .then_with(|| b.allocated_bytes.cmp(&a.allocated_bytes))
                 .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.id.cmp(&b.id))
         });
         items
     }
@@ -287,7 +338,7 @@ impl DevScan {
     }
 
     pub(super) fn item_by_id(&self, id: &str) -> Option<&DevItem> {
-        self.items.iter().find(|item| item.id == id)
+        self.index.get(id).map(|&pos| &self.items[pos])
     }
 }
 

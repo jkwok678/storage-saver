@@ -5,9 +5,9 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::home_dir;
 use super::volumes::{external_root, is_volume_root, mount_of};
-use crate::platform::lowercase;
+use super::{claude_temp_dirs, home_dir};
+use crate::platform::{claude_tmpdir_var, lowercase};
 use crate::scan::trash::move_into_trash;
 
 /// Each drive's own Trash, which holds one folder per user id.
@@ -113,20 +113,11 @@ fn is_protected_temp_root(path: &Path) -> bool {
     if matches_exact_or_canonical(&std::env::temp_dir()) {
         return true;
     }
-    // SAFETY: getuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::getuid() };
-    let claude_dir = format!("claude-{uid}");
-    if *path == Path::new("/tmp").join(&claude_dir)
-        || *path == Path::new("/private/tmp").join(&claude_dir)
-    {
-        return true;
-    }
-    if let Some(dir) = std::env::var_os("CLAUDE_CODE_TMPDIR").filter(|value| !value.is_empty())
-        && matches_exact_or_canonical(Path::new(&dir))
-    {
-        return true;
-    }
-    false
+    // The usual places stay protected even when the variable points elsewhere for this process.
+    claude_temp_dirs(None)
+        .into_iter()
+        .chain(claude_temp_dirs(claude_tmpdir_var().as_deref()))
+        .any(|dir| matches_exact_or_canonical(&dir))
 }
 
 /// The Trash folder for `target`: the drive's own for one under `/Volumes`, else the user's.

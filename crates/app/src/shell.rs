@@ -507,6 +507,7 @@ mod tests {
                 available: 250,
                 used: 750,
             }),
+            providers: vec![crate::ai::tests::provider("claude", true)],
             dev_events: vec![
                 DevScanEvent::Discovered {
                     items: vec![DevItem {

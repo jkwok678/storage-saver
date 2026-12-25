@@ -145,6 +145,8 @@ fn append_add_dirs(
         args.extend(["--add-dir".into(), dir.into()]);
     }
 }
+
+/// Write `text` to the child's stdin on a thread, then close it. The child may exit without
 /// reading everything, so a failed write is not an error.
 pub(super) fn feed_stdin(stdin: ChildStdin, text: String) {
     std::thread::spawn(move || {

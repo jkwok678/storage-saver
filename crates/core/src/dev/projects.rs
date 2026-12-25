@@ -14,7 +14,10 @@ use super::types::{
 };
 
 const MAX_DEPTH: usize = 8;
-const GITDIR_READ_LIMIT: u64 = 512;
+const GITDIR_READ_LIMIT: u64 = 4096;
+
+/// Hidden folders inside a project where coding tools put linked worktrees.
+const HIDDEN_WORKTREE_DIRS: &[[&str; 2]] = &[[".claude", "worktrees"], [".codex", "worktrees"]];
 
 /// Top-level folders directly inside `home` that are skipped during project discovery.
 const HOME_SKIP_DIRS: &[&str] = &[
@@ -99,7 +102,11 @@ const ARTIFACT_SPECS: &[ArtifactSpec] = &[
     },
 ];
 
-pub(super) fn detect_projects(env: &DevEnv, config: &DevScanConfig) -> Vec<DevItem> {
+pub(super) fn detect_projects(
+    env: &DevEnv,
+    config: &DevScanConfig,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Vec<DevItem> {
     let mut roots = Vec::new();
     let t3_scratch_root = env.home.as_ref().map(|h| h.join(".t3").join("scratch"));
     let t3_worktrees_root = env.home.as_ref().map(|h| h.join(".t3").join("worktrees"));
@@ -132,137 +139,229 @@ pub(super) fn detect_projects(env: &DevEnv, config: &DevScanConfig) -> Vec<DevIt
         });
     }
 
-    let mut visited = HashSet::new();
-    let mut emitted_items = HashSet::new();
-    let mut items = Vec::new();
-
     let canonical_scratch = t3_scratch_root
         .as_deref()
         .filter(|p| is_real_dir(p))
         .map(canonical_key);
 
+    let mut walker = Walker {
+        canonical_scratch,
+        cancel,
+        visited: HashSet::new(),
+        emitted_items: HashSet::new(),
+        items: Vec::new(),
+    };
+
     for root in &roots {
         if !is_real_dir(&root.path) || platform::is_excluded(&root.path) {
             continue;
         }
-        walk_dir(
-            &root.path,
-            0,
-            root.is_home,
-            canonical_scratch.as_deref(),
-            &mut visited,
-            &mut emitted_items,
-            &mut items,
-        );
+        walker.walk_dir(&root.path, 0, root.is_home);
     }
 
-    items
+    walker.items
 }
 
-fn walk_dir(
-    dir: &Path,
-    depth: usize,
-    is_home: bool,
-    canonical_scratch: Option<&Path>,
-    visited: &mut HashSet<PathBuf>,
-    emitted_items: &mut HashSet<PathBuf>,
-    items: &mut Vec<DevItem>,
-) {
-    let dir_key = canonical_key(dir);
-    if !visited.insert(dir_key.clone()) {
-        return;
-    }
+struct Walker<'a> {
+    canonical_scratch: Option<PathBuf>,
+    cancel: &'a (dyn Fn() -> bool + Sync),
+    visited: HashSet<PathBuf>,
+    emitted_items: HashSet<PathBuf>,
+    items: Vec<DevItem>,
+}
 
-    if let Some(worktree_item) = detect_linked_worktree(dir, &dir_key, canonical_scratch) {
-        if emitted_items.insert(dir_key) {
-            items.push(worktree_item);
+impl Walker<'_> {
+    fn walk_dir(&mut self, dir: &Path, depth: usize, is_home: bool) {
+        if (self.cancel)() {
+            return;
         }
+        let dir_key = canonical_key(dir);
+        if !self.visited.insert(dir_key.clone()) {
+            return;
+        }
+
         // Do not inspect artifacts or recurse inside linked Git worktrees.
-        return;
-    }
+        if self.add_worktree(dir, &dir_key) {
+            return;
+        }
 
-    let project_name = format_project_name(dir, &dir_key, canonical_scratch);
-    let mut skip_children = Vec::new();
+        for parts in HIDDEN_WORKTREE_DIRS {
+            if let Some(container) = resolve_real_dir_parts(dir, parts) {
+                self.add_hidden_worktrees(&container, 2);
+            }
+        }
 
-    for spec in ARTIFACT_SPECS {
-        let Some(artifact_path) = resolve_real_dir_parts(dir, spec.rel_parts) else {
-            continue;
+        let project_name = format_project_name(dir, &dir_key, self.canonical_scratch.as_deref());
+        let mut skip_children = Vec::new();
+
+        for spec in ARTIFACT_SPECS {
+            let Some(artifact_path) = resolve_real_dir_parts(dir, spec.rel_parts) else {
+                continue;
+            };
+            if !(spec.proof)(dir, &artifact_path) {
+                continue;
+            }
+            let artifact_key = canonical_key(&artifact_path);
+            if spec.rel_parts.len() == 1 {
+                skip_children.push(artifact_key.clone());
+            }
+            if !self.emitted_items.insert(artifact_key) {
+                continue;
+            }
+
+            let path_str = artifact_path.to_string_lossy().into_owned();
+            self.items.push(DevItem {
+                id: path_str.clone(),
+                group: DevGroup::Projects,
+                kind: DevItemKind::ProjectArtifact,
+                title: format!("{project_name} / {}", spec.label),
+                subtitle: spec.subtitle.into(),
+                explanation: spec.explanation.into(),
+                path: Some(path_str),
+                safety: DevSafety::Safe,
+                command: None,
+                allocated_bytes: scan::stored_size(&artifact_path),
+                reclaimable: ReclaimableSize::Measuring,
+                modified: modified_secs(&artifact_path),
+            });
+        }
+
+        if depth >= MAX_DEPTH {
+            return;
+        }
+
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
         };
-        if !(spec.proof)(dir, &artifact_path) {
-            continue;
-        }
-        let artifact_key = canonical_key(&artifact_path);
-        if spec.rel_parts.len() == 1 {
-            skip_children.push(artifact_key.clone());
-        }
-        if !emitted_items.insert(artifact_key) {
-            continue;
-        }
 
-        let path_str = artifact_path.to_string_lossy().into_owned();
-        items.push(DevItem {
-            id: path_str.clone(),
-            group: DevGroup::Projects,
-            kind: DevItemKind::ProjectArtifact,
-            title: format!("{project_name} / {}", spec.label),
-            subtitle: spec.subtitle.into(),
-            explanation: spec.explanation.into(),
-            path: Some(path_str),
-            safety: DevSafety::Safe,
-            command: None,
-            allocated_bytes: scan::stored_size(&artifact_path),
-            reclaimable: ReclaimableSize::Measuring,
-            modified: modified_secs(&artifact_path),
-        });
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() || !file_type.is_dir() {
+                continue;
+            }
+
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+
+            // Do not recursively walk arbitrary hidden directories.
+            if name_str.starts_with('.') {
+                continue;
+            }
+
+            if is_home && depth == 0 && is_home_skip_dir(&name_str) {
+                continue;
+            }
+
+            let child = entry.path();
+            if platform::is_excluded(&child) {
+                continue;
+            }
+
+            let child_key = canonical_key(&child);
+            if skip_children.contains(&child_key) {
+                continue;
+            }
+
+            self.walk_dir(&child, depth + 1, is_home);
+        }
     }
 
-    if depth >= MAX_DEPTH {
-        return;
-    }
-
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
+    /// Record `dir` if it is a linked worktree.
+    fn add_worktree(&mut self, dir: &Path, dir_key: &Path) -> bool {
+        let Some(item) = detect_linked_worktree(dir, dir_key, self.canonical_scratch.as_deref())
+        else {
+            return false;
         };
-        if file_type.is_symlink() || !file_type.is_dir() {
-            continue;
+        if self.emitted_items.insert(dir_key.to_path_buf()) {
+            self.items.push(item);
         }
+        true
+    }
 
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-
-        // Do not recursively walk arbitrary hidden directories.
-        if name_str.starts_with('.') {
-            continue;
+    /// Look up to `levels` folders down for linked worktrees, and for nothing else.
+    fn add_hidden_worktrees(&mut self, container: &Path, levels: usize) {
+        let Ok(entries) = fs::read_dir(container) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if (self.cancel)() {
+                return;
+            }
+            let child = entry.path();
+            if !is_real_dir(&child) {
+                continue;
+            }
+            if !self.add_worktree(&child, &canonical_key(&child)) && levels > 1 {
+                self.add_hidden_worktrees(&child, levels - 1);
+            }
         }
+    }
+}
 
-        if is_home && depth == 0 && is_home_skip_dir(&name_str) {
-            continue;
+/// Whether `path` is still a build artifact that its project's marker files vouch for.
+pub(super) fn artifact_proof_holds(path: &Path) -> bool {
+    ARTIFACT_SPECS.iter().any(|spec| {
+        let rel: PathBuf = spec.rel_parts.iter().collect();
+        if !path.ends_with(&rel) {
+            return false;
         }
+        path.ancestors()
+            .nth(spec.rel_parts.len())
+            .is_some_and(|project| {
+                resolve_real_dir_parts(project, spec.rel_parts).is_some()
+                    && (spec.proof)(project, path)
+            })
+    })
+}
 
-        let child = entry.path();
-        if platform::is_excluded(&child) {
-            continue;
-        }
+/// A copyable `git worktree remove` command, or `None` when one cannot be built safely.
+pub(super) fn worktree_remove_command(worktree: &Path) -> Option<String> {
+    let mut buf = Vec::new();
+    File::open(worktree.join(".git"))
+        .ok()?
+        .take(GITDIR_READ_LIMIT)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 >= GITDIR_READ_LIMIT {
+        return None;
+    }
+    let text = String::from_utf8(buf).ok()?;
+    let target = text.strip_prefix("gitdir:")?.trim();
+    if target.chars().any(char::is_control) {
+        return None;
+    }
+    let mut gitdir = PathBuf::from(target);
+    if gitdir.is_relative() {
+        gitdir = dunce::canonicalize(worktree.join(gitdir)).ok()?;
+    }
+    // `<main>/.git/worktrees/<name>`
+    let worktrees = gitdir.parent()?;
+    let dot_git = worktrees.parent()?;
+    if worktrees.file_name()? != "worktrees" || dot_git.file_name()? != ".git" {
+        return None;
+    }
+    let main: PathBuf = dot_git.parent()?.components().collect();
+    if !main.join(".git").is_dir() {
+        return None;
+    }
+    let main = shell_quote(main.to_str()?, cfg!(windows))?;
+    let worktree = shell_quote(worktree.to_str()?, cfg!(windows))?;
+    Some(format!("git -C {main} worktree remove {worktree}"))
+}
 
-        let child_key = canonical_key(&child);
-        if skip_children.contains(&child_key) {
-            continue;
-        }
-
-        walk_dir(
-            &child,
-            depth + 1,
-            is_home,
-            canonical_scratch,
-            visited,
-            emitted_items,
-            items,
-        );
+/// Quote a path for pasting into a shell, refusing what cannot be quoted safely.
+fn shell_quote(text: &str, windows: bool) -> Option<String> {
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    if windows {
+        // PowerShell and cmd still expand these inside double quotes.
+        let unsafe_chars = ['"', '$', '`', '%', '\u{201c}', '\u{201d}', '\u{201e}'];
+        (!text.contains(unsafe_chars)).then(|| format!("\"{text}\""))
+    } else {
+        Some(format!("'{}'", text.replace('\'', "'\\''")))
     }
 }
 
@@ -294,16 +393,28 @@ fn detect_linked_worktree(
 
     let project_name = format_project_name(dir, dir_key, canonical_scratch);
     let dir_str = dir.to_string_lossy().into_owned();
+    let command = worktree_remove_command(dir);
+    let (safety, explanation) = if command.is_some() {
+        (
+            DevSafety::Command,
+            "A linked Git worktree. Remove it with Git so the main repository's worktree list stays clean.",
+        )
+    } else {
+        (
+            DevSafety::Keep,
+            "A linked Git worktree whose main repository could not be worked out, so Storage Saver does not offer to remove it.",
+        )
+    };
     Some(DevItem {
         id: dir_str.clone(),
         group: DevGroup::Projects,
         kind: DevItemKind::GitWorktree,
         title: format!("{project_name} (worktree)"),
         subtitle: "Git worktree".into(),
-        explanation: "A linked Git worktree. Remove it with Git so the main repository's worktree list stays clean.".into(),
+        explanation: explanation.into(),
         path: Some(dir_str),
-        safety: DevSafety::Command,
-        command: Some(format!("git worktree remove {:?}", dir.to_string_lossy())),
+        safety,
+        command,
         allocated_bytes: scan::stored_size(dir),
         reclaimable: ReclaimableSize::NotApplicable,
         modified: modified_secs(dir),
@@ -471,7 +582,7 @@ mod tests {
         fs::create_dir_all(py_proj.join("venv")).unwrap();
 
         let config = DevScanConfig::default();
-        let items = detect_projects(&test_env(root.clone()), &config);
+        let items = detect_projects(&test_env(root.clone()), &config, &|| false);
 
         let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
         assert!(titles.contains(&"rust-app / target"), "{titles:?}");
@@ -493,14 +604,22 @@ mod tests {
         let wt = root.join("my-wt");
         fs::create_dir_all(wt.join("target").join("debug")).unwrap();
         fs::write(wt.join("Cargo.toml"), "[package]\n").unwrap();
-        fs::write(wt.join(".git"), "gitdir: /repo/.git/worktrees/my-wt\n").unwrap();
+        let admin = root
+            .join("main-repo")
+            .join(".git")
+            .join("worktrees")
+            .join("my-wt");
+        fs::create_dir_all(&admin).unwrap();
+        fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
 
         let normal_repo = root.join("normal-repo");
         fs::create_dir_all(normal_repo.join(".git")).unwrap();
         fs::create_dir_all(normal_repo.join("node_modules")).unwrap();
         fs::write(normal_repo.join("package.json"), "{}").unwrap();
 
-        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default());
+        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default(), &|| {
+            false
+        });
         assert_eq!(items.len(), 2, "{items:?}");
 
         let wt_item = items
@@ -514,7 +633,7 @@ mod tests {
             wt_item
                 .command
                 .as_deref()
-                .is_some_and(|cmd| cmd.starts_with("git worktree remove "))
+                .is_some_and(|cmd| cmd.starts_with("git -C "))
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -531,7 +650,7 @@ mod tests {
             extra_project_roots: vec![root.join(".t3").join("scratch")],
             ..DevScanConfig::default()
         };
-        let items = detect_projects(&test_env(root.clone()), &config);
+        let items = detect_projects(&test_env(root.clone()), &config, &|| false);
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].title, "T3 scratch: demo / target");
 
@@ -549,7 +668,9 @@ mod tests {
         fs::create_dir_all(hidden_proj.join("node_modules")).unwrap();
         fs::write(hidden_proj.join("package.json"), "{}").unwrap();
 
-        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default());
+        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default(), &|| {
+            false
+        });
         assert!(items.is_empty(), "{items:?}");
 
         let _ = fs::remove_dir_all(&root);
@@ -574,7 +695,9 @@ mod tests {
         )
         .unwrap();
 
-        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default());
+        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default(), &|| {
+            false
+        });
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].title, "app / node_modules");
 
@@ -595,7 +718,9 @@ mod tests {
         fs::create_dir_all(too_deep.join("node_modules")).unwrap();
         fs::write(too_deep.join("package.json"), "{}").unwrap();
 
-        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default());
+        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default(), &|| {
+            false
+        });
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].title, "d8 / node_modules");
 
@@ -617,10 +742,102 @@ mod tests {
         symlink(&outside, proj.join("node_modules")).unwrap();
         symlink(&outside, proj.join(".mastra")).unwrap();
 
-        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default());
+        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default(), &|| {
+            false
+        });
         assert!(items.is_empty(), "{items:?}");
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    fn make_worktree(main: &Path, worktree: &Path) {
+        let admin = main.join(".git").join("worktrees").join("wt");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(worktree).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn worktree_commands_are_shell_safe() {
+        assert_eq!(shell_quote("/a/it's", false).unwrap(), r"'/a/it'\''s'");
+        assert_eq!(shell_quote("/a/$(x)`y`", false).unwrap(), "'/a/$(x)`y`'");
+        assert_eq!(shell_quote("C:/a b", true).unwrap(), "\"C:/a b\"");
+        assert_eq!(shell_quote("C:/$(x)", true), None);
+        assert_eq!(shell_quote("/a\nrm -rf ~", false), None);
+
+        let root = make_temp_dir("quote");
+        let main = root.join("main");
+        let wt = root.join("it's $(boom)");
+        make_worktree(&main, &wt);
+        let command = worktree_remove_command(&wt);
+        if cfg!(windows) {
+            assert_eq!(command, None);
+        } else {
+            let command = command.unwrap();
+            let expected = format!(
+                "git -C '{}' worktree remove '{}'",
+                main.display(),
+                wt.display().to_string().replace('\'', "'\\''")
+            );
+            assert_eq!(command, expected);
+            assert!(!command.contains("--force"));
+        }
+
+        // Main repository gone: no command, and the item is kept.
+        fs::remove_dir_all(&main).unwrap();
+        assert_eq!(worktree_remove_command(&wt), None);
+        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default(), &|| {
+            false
+        });
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].safety, DevSafety::Keep);
+        assert_eq!(items[0].command, None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_worktrees_in_hidden_tool_dirs() {
+        let root = make_temp_dir("hidden-wt");
+        let project = root.join("app");
+        make_worktree(
+            &project,
+            &project.join(".claude").join("worktrees").join("a"),
+        );
+        make_worktree(
+            &project,
+            &project
+                .join(".codex")
+                .join("worktrees")
+                .join("id")
+                .join("b"),
+        );
+
+        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default(), &|| {
+            false
+        });
+        let mut titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        titles.sort_unstable();
+        assert_eq!(titles, ["a (worktree)", "b (worktree)"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancelled_project_walk_finds_nothing() {
+        let root = make_temp_dir("cancel");
+        let project = root.join("app");
+        fs::create_dir_all(project.join("node_modules")).unwrap();
+        fs::write(project.join("package.json"), "{}").unwrap();
+
+        let items = detect_projects(&test_env(root.clone()), &DevScanConfig::default(), &|| true);
+        assert!(items.is_empty(), "{items:?}");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -10,7 +10,9 @@ use super::cli::{command_with_env, find_binary};
 use super::invocation::{
     CursorHome, PromptMode, TempPromptFile, claude_invocation, cursor_invocation, feed_stdin,
 };
-use super::prompt::{build_conversation_prompt, build_system_instructions_with_dev};
+use super::prompt::{
+    build_conversation_prompt, build_system_instructions_with_dev, sanitize_docker_snapshot,
+};
 use super::provider::{CLAUDE_EFFORTS, is_model_id};
 use super::recommend::{extract_recommendations, resolve_recommendations};
 use super::safety::{claude_settings, cursor_config};
@@ -82,7 +84,8 @@ pub fn query_ai(query: &AiQuery, on_event: impl Fn(AiQueryEvent)) -> Result<(), 
     let docker_snapshot = crate::dev::latest_docker_snapshot();
     let docker_summary = docker_snapshot
         .as_ref()
-        .map(crate::dev::format_docker_prompt_summary);
+        .map(sanitize_docker_snapshot)
+        .map(|snapshot| crate::dev::format_docker_prompt_summary(&snapshot));
     let system_context = build_system_instructions_with_dev(
         &snapshot,
         dev_snapshot.as_ref(),
@@ -321,19 +324,9 @@ fn temp_read_dirs() -> Vec<String> {
         push_existing(&temp_dir);
     }
 
-    let claude_tmp = std::env::var_os("CLAUDE_CODE_TMPDIR")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let claude_tmp = claude_tmp.or_else(|| {
-        // SAFETY: `getuid` has no preconditions and cannot fail.
-        let uid = unsafe { libc::getuid() };
-        Some(std::path::PathBuf::from(format!(
-            "/private/tmp/claude-{uid}"
-        )))
-    });
-    if let Some(dir) = claude_tmp {
-        push_existing(&dir);
+    // Canonical, so `/tmp` and `/private/tmp` are not both added.
+    for dir in platform::claude_temp_dirs(platform::claude_tmpdir_var().as_deref()) {
+        push_existing(&dunce::canonicalize(&dir).unwrap_or(dir));
     }
 
     #[cfg(target_os = "macos")]

@@ -164,6 +164,23 @@ fn within(path: &str, base: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
 }
 
+/// Whether `path` is a temp folder itself, or Claude Code's temp tree: `claude` in one of
+/// `temps`, or in `claude_tmpdir`, which is protected too. Everything is lowercase and from
+/// `normalize`; an empty string stands for an unset variable.
+pub(crate) fn is_temp_root(path: &str, temps: &[String], claude_tmpdir: &str) -> bool {
+    temps
+        .iter()
+        .map(String::as_str)
+        .chain([claude_tmpdir])
+        .filter(|root| !root.is_empty())
+        .any(|root| {
+            path == root
+                || path
+                    .strip_prefix(root.trim_end_matches('\\'))
+                    .is_some_and(|rest| rest == "\\claude")
+        })
+}
+
 /// Whether `path` is one Storage Saver must not move: drive roots, Windows and program
 /// folders, the profile and its main folders, and the system files at a drive root.
 /// `path` must be lowercase and from `normalize`.
@@ -351,6 +368,28 @@ mod tests {
             program_files_x86: "c:\\program files (x86)".into(),
             program_data: "c:\\programdata".into(),
             profile: "c:\\users\\me".into(),
+        }
+    }
+
+    #[test]
+    fn temp_roots_and_claudes_tree_are_recognised() {
+        let temps = ["c:\\users\\me\\temp".to_string(), String::new()];
+        let tmpdir = "d:\\scratch";
+        for path in [
+            "c:\\users\\me\\temp",
+            "c:\\users\\me\\temp\\claude",
+            "d:\\scratch",
+            "d:\\scratch\\claude",
+        ] {
+            assert!(is_temp_root(path, &temps, tmpdir), "{path}");
+        }
+        for path in [
+            "c:\\users\\me\\temp\\claude\\project",
+            "c:\\users\\me\\temp\\x",
+            "d:\\scratch\\x",
+            "\\claude",
+        ] {
+            assert!(!is_temp_root(path, &temps, ""), "{path}");
         }
     }
 

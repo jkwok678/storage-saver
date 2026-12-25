@@ -124,6 +124,19 @@ impl Fixture<'_> {
         self.cx.run_until_parked();
     }
 
+    /// Asks as another part of the app does.
+    fn ask(&mut self, prompt: &str) {
+        self.panel
+            .update_in(self.cx, |panel, window, cx| panel.ask(prompt, window, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// What is in the box.
+    fn draft(&self) -> String {
+        self.input()
+            .read_with(self.cx, |input, _| input.value().to_string())
+    }
+
     /// Clicks without letting any background work run yet.
     fn click(&mut self, id: impl Into<ElementId>) {
         let id = id.into();
@@ -877,4 +890,34 @@ mod width {
         test.cx.simulate_resize(size(px(1200.0), px(900.0)));
         assert_eq!(width(&mut test), 580.0);
     }
+}
+
+#[gpui_kit::test]
+fn a_question_asked_while_signed_out_is_left_in_the_box(cx: &mut TestAppContext) {
+    let mut backend = sample();
+    backend.providers = vec![provider("claude", false)];
+    let mut f = open(backend, cx);
+    f.ask("What is this?");
+    assert!(f.backend.queries.lock().unwrap().is_empty());
+    assert_eq!(f.draft(), "What is this?");
+    // Asking twice does not write it twice.
+    f.ask("What is this?");
+    assert_eq!(f.draft(), "What is this?");
+}
+
+#[gpui_kit::test]
+fn a_question_asked_during_a_reply_is_left_in_the_box(cx: &mut TestAppContext) {
+    let mut f = open(sample(), cx);
+    f.start("First");
+    f.panel
+        .update_in(f.cx, |panel, window, cx| panel.ask("Second", window, cx));
+    assert_eq!(f.draft(), "Second");
+    f.cx.run_until_parked();
+    assert_eq!(f.backend.queries.lock().unwrap().len(), 1);
+    assert_eq!(f.draft(), "Second");
+
+    // Once it can be sent, it goes, and leaves the box.
+    f.ask("Second");
+    assert_eq!(f.last_query().prompt, "Second");
+    assert_eq!(f.draft(), "");
 }

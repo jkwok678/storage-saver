@@ -8,7 +8,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext};
 use storage_saver_core::dev::{
     DevGroup, DevItem, DevItemKind, DevSafety, DevScanConfig, DevScanEvent, DevTrashOutcome,
-    DevTrashRequest, ReclaimableSize,
+    DevTrashRequest, DockerItem, DockerItemKind, DockerRemoveBatchResult, DockerRemoveOutcome,
+    DockerRemoveRequest, DockerSection, DockerSnapshot, DockerState, ReclaimableSize,
 };
 use storage_saver_core::scan::TrashOutcome;
 
@@ -646,4 +647,268 @@ fn walk_stops_backend_when_event_receiver_is_dropped() {
     drop(received);
     walk(&*backend, &DevScanConfig::default(), events).unwrap();
     assert_eq!(backend.dev_scans.load(Ordering::Relaxed), 0);
+}
+
+#[gpui_kit::test]
+fn docker_stopped_shows_disk_size_and_opens_docker(cx: &mut TestAppContext) {
+    let backend = Arc::new(FakeBackend {
+        docker_snapshot: Some(DockerSnapshot {
+            state: DockerState::Stopped {
+                disk_image_bytes: Some(12 * MB),
+                disk_image_path: Some("/mock/Docker.raw".into()),
+            },
+            scanned_at: 100,
+        }),
+        ..Default::default()
+    });
+
+    let (view, cx) = open(&backend, cx);
+    assert_eq!(backend.docker_inspections.load(Ordering::Relaxed), 1);
+
+    click_group(DevGroup::Docker, cx);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.scan.read(cx).docker_disk_bytes()),
+        Some(12 * MB)
+    );
+
+    click("open-docker", cx);
+    assert_eq!(backend.docker_opens.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.open_docker_error.clone()),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn docker_remote_context_disables_cleanup(cx: &mut TestAppContext) {
+    let backend = Arc::new(FakeBackend {
+        docker_snapshot: Some(DockerSnapshot {
+            state: DockerState::RemoteContext {
+                context: "prod-ssh".into(),
+                host: "ssh://deploy@example.com".into(),
+                disk_image_bytes: None,
+                disk_image_path: None,
+            },
+            scanned_at: 100,
+        }),
+        ..Default::default()
+    });
+
+    let (view, cx) = open(&backend, cx);
+    click_group(DevGroup::Docker, cx);
+
+    view.read_with(cx, |view, cx| {
+        assert!(view.scan.read(cx).docker_items().is_empty());
+        assert!(view.docker_selected.is_empty());
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("open-docker").is_none());
+        assert!(window.try_find("select-safe").is_none());
+        assert!(window.try_find("refresh-docker").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn docker_running_select_safe_and_permanent_remove_flow(cx: &mut TestAppContext) {
+    let items = vec![
+        DockerItem {
+            id: "docker:image:in-use".into(),
+            section: DockerSection::Images,
+            kind: DockerItemKind::Image {
+                id: "in-use".into(),
+            },
+            title: "postgres:16".into(),
+            subtitle: "Used by 1 container".into(),
+            explanation: "In use.".into(),
+            reference: Some("postgres:16".into()),
+            safety: DevSafety::InUse,
+            allocated_bytes: Some(400 * MB),
+            reclaimable_bytes: Some(0),
+        },
+        DockerItem {
+            id: "docker:image:unused".into(),
+            section: DockerSection::Images,
+            kind: DockerItemKind::Image {
+                id: "unused".into(),
+            },
+            title: "node:20".into(),
+            subtitle: "Not used".into(),
+            explanation: "Unused image.".into(),
+            reference: Some("node:20".into()),
+            safety: DevSafety::Safe,
+            allocated_bytes: Some(250 * MB),
+            reclaimable_bytes: Some(200 * MB),
+        },
+        DockerItem {
+            id: "docker:untagged-images".into(),
+            section: DockerSection::Images,
+            kind: DockerItemKind::UntaggedImages {
+                ids: vec!["d1".into(), "d2".into()],
+            },
+            title: "2 untagged images".into(),
+            subtitle: "Dangling layers".into(),
+            explanation: "Untagged layers.".into(),
+            reference: Some("<none>:<none>".into()),
+            safety: DevSafety::Safe,
+            allocated_bytes: Some(150 * MB),
+            reclaimable_bytes: Some(150 * MB),
+        },
+        DockerItem {
+            id: "docker:build-cache".into(),
+            section: DockerSection::BuildCache,
+            kind: DockerItemKind::BuildCache,
+            title: "Unused build cache".into(),
+            subtitle: "5 unused cache entries".into(),
+            explanation: "Cached layers.".into(),
+            reference: None,
+            safety: DevSafety::Safe,
+            allocated_bytes: Some(100 * MB),
+            reclaimable_bytes: Some(100 * MB),
+        },
+        DockerItem {
+            id: "docker:container:stopped".into(),
+            section: DockerSection::Containers,
+            kind: DockerItemKind::Container {
+                id: "stopped".into(),
+            },
+            title: "old-worker".into(),
+            subtitle: "Exited".into(),
+            explanation: "Stopped container.".into(),
+            reference: Some("stopped".into()),
+            safety: DevSafety::Review,
+            allocated_bytes: Some(20 * MB),
+            reclaimable_bytes: Some(20 * MB),
+        },
+        DockerItem {
+            id: "docker:volume:pgdata".into(),
+            section: DockerSection::Volumes,
+            kind: DockerItemKind::Volume {
+                name: "pgdata".into(),
+            },
+            title: "pgdata".into(),
+            subtitle: "Persistent volume".into(),
+            explanation: "Contains data.".into(),
+            reference: Some("pgdata".into()),
+            safety: DevSafety::Keep,
+            allocated_bytes: Some(500 * MB),
+            reclaimable_bytes: None,
+        },
+    ];
+
+    let backend = Arc::new(FakeBackend {
+        docker_snapshot: Some(DockerSnapshot {
+            state: DockerState::Running {
+                disk_image_bytes: Some(1500 * MB),
+                disk_image_path: Some("/mock/Docker.raw".into()),
+                items,
+            },
+            scanned_at: 100,
+        }),
+        ..Default::default()
+    });
+
+    let (view, cx) = open(&backend, cx);
+    click_group(DevGroup::Docker, cx);
+
+    // "Select safe items" picks only Safe items (never Review, InUse, or Keep).
+    click("select-safe", cx);
+    let mut selected: Vec<String> =
+        view.read_with(cx, |view, _| view.docker_selected.iter().cloned().collect());
+    selected.sort();
+    assert_eq!(
+        selected,
+        [
+            "docker:build-cache",
+            "docker:image:unused",
+            "docker:untagged-images",
+        ]
+    );
+    // Filesystem selection remains untouched.
+    assert!(selected_ids(&view, cx).is_empty());
+
+    // Clicking checkboxes on InUse (0) and Keep (5) does not select them.
+    click(("docker-select", 0usize), cx);
+    click(("docker-select", 5usize), cx);
+    let mut selected: Vec<String> =
+        view.read_with(cx, |view, _| view.docker_selected.iter().cloned().collect());
+    selected.sort();
+    assert_eq!(
+        selected,
+        [
+            "docker:build-cache",
+            "docker:image:unused",
+            "docker:untagged-images",
+        ]
+    );
+
+    // Configure partial failure with disk-image delta.
+    *backend.docker_remove_result.lock().unwrap() = Some(DockerRemoveBatchResult {
+        outcomes: vec![
+            DockerRemoveOutcome {
+                id: "docker:image:unused".into(),
+                result: Ok(()),
+            },
+            DockerRemoveOutcome {
+                id: "docker:untagged-images".into(),
+                result: Err("Image is referenced".into()),
+            },
+            DockerRemoveOutcome {
+                id: "docker:build-cache".into(),
+                result: Ok(()),
+            },
+        ],
+        disk_image_before: Some(1500 * MB),
+        disk_image_after: Some(1150 * MB),
+    });
+
+    click("ask-trash", cx);
+    assert_eq!(mode(&view, cx), CleanupMode::Confirm);
+    click("confirm-trash", cx);
+
+    let requests = backend.docker_remove_requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0],
+        vec![
+            DockerRemoveRequest {
+                id: "docker:image:unused".into(),
+                kind: DockerItemKind::Image {
+                    id: "unused".into()
+                },
+            },
+            DockerRemoveRequest {
+                id: "docker:untagged-images".into(),
+                kind: DockerItemKind::UntaggedImages {
+                    ids: vec!["d1".into(), "d2".into()],
+                },
+            },
+            DockerRemoveRequest {
+                id: "docker:build-cache".into(),
+                kind: DockerItemKind::BuildCache,
+            },
+        ]
+    );
+    drop(requests);
+
+    assert_eq!(
+        mode(&view, cx),
+        CleanupMode::DockerDone {
+            removed: 2,
+            failed: 1,
+            disk_before: Some(1500 * MB),
+            disk_after: Some(1150 * MB),
+        }
+    );
+    view.read_with(cx, |view, cx| {
+        let scan = view.scan.read(cx);
+        assert!(scan.docker_is_removed("docker:image:unused"));
+        assert!(scan.docker_is_removed("docker:build-cache"));
+        assert!(!scan.docker_is_removed("docker:untagged-images"));
+        assert_eq!(
+            scan.docker_remove_error("docker:untagged-images"),
+            Some("Image is referenced")
+        );
+        assert_eq!(scan.docker_disk_bytes(), Some(1150 * MB));
+    });
 }

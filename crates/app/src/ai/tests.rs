@@ -624,7 +624,7 @@ mod conversation {
         test.cx.run_until_parked();
         assert_eq!(
             test.last_query().prompt,
-            "What can I safely delete right now to free up space?"
+            "What developer or temp files can I clean up first?"
         );
         test.click("clear");
         assert!(test.messages().is_empty());

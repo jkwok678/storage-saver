@@ -6,4 +6,4 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-pub use view::DeveloperView;
+pub use view::{DeveloperEvent, DeveloperView};

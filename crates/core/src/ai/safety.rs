@@ -41,20 +41,75 @@ const AI_PRIVATE_PATHS: &[&str] = &[
     ".pi/agent",
 ];
 
+/// Regenerable temp cache folder names that are direct children of the system temp folder.
+const SAFE_TEMP_EXACT: &[&str] = &["node-compile-cache"];
+const SAFE_TEMP_PREFIXES: &[&str] = &[
+    "v8-compile-cache-",
+    "tsx-",
+    "esbuild-",
+    "turbo-",
+    "metro-cache",
+    "pytest-of-",
+];
+
 /// Whether `path` is a cache or log the app itself recognises as safe to delete.
 pub(super) fn is_known_safe(path: &Path) -> bool {
-    let Some(home) = platform::home_dir() else {
+    if let Some(home) = platform::home_dir() {
+        // A linked parent can make a file elsewhere look like a cache, so check where it really sits.
+        let resolved = path
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok())
+            .zip(path.file_name())
+            .map(|(parent, name)| parent.join(name));
+        let real_home = fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+        if matches_safe_rule(path, &home)
+            && resolved.is_none_or(|resolved| matches_safe_rule(&resolved, &real_home))
+        {
+            return true;
+        }
+    }
+    is_known_safe_temp(path)
+}
+
+fn is_known_safe_temp(path: &Path) -> bool {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return false;
+    }
+    let temp_dir = std::env::temp_dir();
+    let real_temp = dunce::canonicalize(&temp_dir).unwrap_or_else(|_| temp_dir.clone());
+    let Some(real_parent) = path
+        .parent()
+        .and_then(|parent| dunce::canonicalize(parent).ok())
+    else {
         return false;
     };
-    // A linked parent can make a file elsewhere look like a cache, so check where it really sits.
-    let resolved = path
-        .parent()
-        .and_then(|parent| fs::canonicalize(parent).ok())
-        .zip(path.file_name())
-        .map(|(parent, name)| parent.join(name));
-    let real_home = fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
-    matches_safe_rule(path, &home)
-        && resolved.is_none_or(|resolved| matches_safe_rule(&resolved, &real_home))
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let resolved = real_parent.join(name);
+    (matches_safe_temp_rule(path, &temp_dir) || matches_safe_temp_rule(path, &real_temp))
+        && matches_safe_temp_rule(&resolved, &real_temp)
+}
+
+pub(super) fn matches_safe_temp_rule(path: &Path, temp_dir: &Path) -> bool {
+    let path = lowercase(path);
+    let Ok(rel) = path.strip_prefix(lowercase(temp_dir)) else {
+        return false;
+    };
+    let mut components = rel.components();
+    let Some(first) = components.next() else {
+        return false;
+    };
+    if components.next().is_some() {
+        return false;
+    }
+    let Some(name) = first.as_os_str().to_str() else {
+        return false;
+    };
+    SAFE_TEMP_EXACT.contains(&name)
+        || SAFE_TEMP_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 pub(super) fn matches_safe_rule(path: &Path, home: &Path) -> bool {

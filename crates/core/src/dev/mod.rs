@@ -2,6 +2,7 @@
 
 mod ai_tools;
 mod caches;
+mod docker;
 mod projects;
 mod sizing;
 mod temp;
@@ -18,6 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
+pub use docker::*;
 pub use trash::trash_dev_items;
 pub use types::*;
 

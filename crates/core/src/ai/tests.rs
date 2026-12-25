@@ -2,12 +2,13 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::cli::merge_path;
-use super::prompt::{age, build_system_instructions};
+use super::prompt::{age, build_system_instructions, build_system_instructions_with_dev};
 use super::provider::{cursor_status, extract_json_object, is_model_id, parse_cursor_models};
 use super::recommend::{RawRecommendation, extract_recommendations, resolve_recommendations};
-use super::safety::{claude_settings, cursor_config, matches_safe_rule};
+use super::safety::{claude_settings, cursor_config, matches_safe_rule, matches_safe_temp_rule};
 use super::stream::{JsonStream, visible_streaming_prefix};
 use super::types::AiModel;
+use crate::dev::{DevGroup, DevItem, DevItemKind, DevSafety, DevScanSnapshot, ReclaimableSize};
 use crate::platform::ADVISOR_RULES;
 use crate::scan::{DiskSummary, SnapshotItem, StorageSnapshot};
 
@@ -544,4 +545,133 @@ fn cursor_status_reads_the_account_and_spots_a_stale_sign_in() {
     }));
     assert!(!signed_out.connected);
     assert_eq!(signed_out.detail.as_deref(), Some("Not logged in"));
+}
+
+#[test]
+fn prompt_includes_dev_scan_items_and_docker_summary() {
+    let mb = 1024 * 1024;
+    let dev = DevScanSnapshot {
+        items: vec![
+            DevItem {
+                id: "temp-1".into(),
+                group: DevGroup::TempFiles,
+                kind: DevItemKind::TempEntry,
+                title: "wintarget".into(),
+                subtitle: "Temp folder".into(),
+                explanation: String::new(),
+                path: Some("/private/tmp/wintarget".into()),
+                safety: DevSafety::Review,
+                command: None,
+                allocated_bytes: Some(500 * mb),
+                reclaimable: ReclaimableSize::UpTo(500 * mb),
+                modified: None,
+            },
+            DevItem {
+                id: "temp-2".into(),
+                group: DevGroup::TempFiles,
+                kind: DevItemKind::TempEntry,
+                title: "node-compile-cache".into(),
+                subtitle: "Node cache".into(),
+                explanation: String::new(),
+                path: Some("/private/tmp/node-compile-cache".into()),
+                safety: DevSafety::Safe,
+                command: None,
+                allocated_bytes: Some(120 * mb),
+                reclaimable: ReclaimableSize::AtLeast(120 * mb),
+                modified: None,
+            },
+            DevItem {
+                id: "cache-1".into(),
+                group: DevGroup::PackageCaches,
+                kind: DevItemKind::PackageCache,
+                title: "npm cache".into(),
+                subtitle: "Downloads".into(),
+                explanation: String::new(),
+                path: Some("/Users/me/.npm".into()),
+                safety: DevSafety::Command,
+                command: Some("npm cache clean --force".into()),
+                allocated_bytes: Some(250 * mb),
+                reclaimable: ReclaimableSize::NotApplicable,
+                modified: None,
+            },
+            DevItem {
+                id: "ai-1".into(),
+                group: DevGroup::AiTools,
+                kind: DevItemKind::AiToolHistory,
+                title: "Claude sessions".into(),
+                subtitle: "Chat history".into(),
+                explanation: String::new(),
+                path: None,
+                safety: DevSafety::Keep,
+                command: None,
+                allocated_bytes: None,
+                reclaimable: ReclaimableSize::Measuring,
+                modified: None,
+            },
+        ],
+        scanned_at: 0,
+    };
+
+    let docker_summary = "Docker Storage:\n  - Build cache: 2.0 GB reclaimable";
+    let prompt =
+        build_system_instructions_with_dev(&empty_snapshot(), Some(&dev), Some(docker_summary));
+
+    assert!(prompt.contains("Developer Storage Scan:"));
+    assert!(prompt.contains("Temp files:"));
+    assert!(prompt.contains("Package caches:"));
+    assert!(prompt.contains("AI tools:"));
+    // Largest item in Temp files appears first.
+    let wintarget_pos = prompt.find("wintarget").unwrap();
+    let node_cache_pos = prompt.find("node-compile-cache").unwrap();
+    assert!(wintarget_pos < node_cache_pos);
+    assert!(prompt.contains(
+        "  - [Review] wintarget (500.0 MB, frees up to 500.0 MB) — /private/tmp/wintarget (Temp folder)"
+    ));
+    assert!(prompt.contains(
+        "  - [Safe] node-compile-cache (120.0 MB, frees 120.0 MB+) — /private/tmp/node-compile-cache (Node cache)"
+    ));
+    assert!(prompt.contains(
+        "  - [Command] npm cache (250.0 MB) — /Users/me/.npm (Downloads) — command: `npm cache clean --force`"
+    ));
+    assert!(prompt.contains("  - [Keep] Claude sessions (measuring) (Chat history)"));
+    assert!(prompt.contains("Use your read-only tools to inspect unknown temp or project folders"));
+    assert!(prompt.contains(docker_summary));
+}
+
+#[test]
+fn matches_safe_temp_rule_allows_only_known_direct_children() {
+    let temp = Path::new("/private/tmp");
+    for allowed in [
+        "node-compile-cache",
+        "NODE-COMPILE-CACHE",
+        "v8-compile-cache-501",
+        "tsx-123",
+        "esbuild-abc",
+        "turbo-xyz",
+        "metro-cache",
+        "metro-cache-1",
+        "pytest-of-user",
+    ] {
+        assert!(
+            matches_safe_temp_rule(&temp.join(allowed), temp),
+            "{allowed}"
+        );
+    }
+    assert!(!matches_safe_temp_rule(temp, temp));
+    for disallowed in [
+        "wintarget",
+        "fallow-audit-123",
+        "node-compile-cache-extra",
+        "a/node-compile-cache",
+        "random-dir",
+    ] {
+        assert!(
+            !matches_safe_temp_rule(&temp.join(disallowed), temp),
+            "{disallowed}"
+        );
+    }
+    assert!(!matches_safe_temp_rule(
+        Path::new("/Users/me/node-compile-cache"),
+        temp
+    ));
 }

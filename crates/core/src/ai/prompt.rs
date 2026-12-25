@@ -3,10 +3,20 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::types::ChatTurn;
+use crate::dev::{DevGroup, DevItem, DevScanSnapshot, ReclaimableSize};
 use crate::platform::{ADVISOR_RULES, MACHINE, VIRTUAL_ROOT};
 use crate::scan::{SnapshotItem, StorageSnapshot};
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_system_instructions(snapshot: &StorageSnapshot) -> String {
+    build_system_instructions_with_dev(snapshot, None, None)
+}
+
+pub(super) fn build_system_instructions_with_dev(
+    snapshot: &StorageSnapshot,
+    dev_snapshot: Option<&DevScanSnapshot>,
+    docker_summary: Option<&str>,
+) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -130,7 +140,92 @@ pub(super) fn build_system_instructions(snapshot: &StorageSnapshot) -> String {
         ctx.push('\n');
     }
 
+    if let Some(dev) = dev_snapshot {
+        format_dev_section(&mut ctx, dev);
+    }
+
+    if let Some(summary) = docker_summary
+        .map(str::trim)
+        .filter(|summary| !summary.is_empty())
+    {
+        ctx.push_str(summary);
+        ctx.push_str("\n\n");
+    }
+
     ctx
+}
+
+fn format_dev_section(ctx: &mut String, dev: &DevScanSnapshot) {
+    if dev.items.is_empty() {
+        return;
+    }
+    ctx.push_str("Developer Storage Scan:\n");
+    for group in DevGroup::ALL {
+        let mut group_items: Vec<&DevItem> = dev
+            .items
+            .iter()
+            .filter(|item| item.group == group)
+            .collect();
+        if group_items.is_empty() {
+            continue;
+        }
+        group_items.sort_by(|a, b| {
+            b.allocated_bytes
+                .unwrap_or(0)
+                .cmp(&a.allocated_bytes.unwrap_or(0))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        ctx.push_str(&format!("{}:\n", group.label()));
+        for item in group_items.into_iter().take(10) {
+            ctx.push_str(&format_dev_item(item));
+        }
+    }
+    ctx.push_str(
+        "Use your read-only tools to inspect unknown temp or project folders when asked, and never suggest running destructive commands or trashing protected sign-ins/databases.\n\n",
+    );
+}
+
+fn format_dev_item(item: &DevItem) -> String {
+    let size_part = match (item.allocated_bytes, item.reclaimable) {
+        (Some(alloc), ReclaimableSize::AtLeast(reclaim)) => {
+            format!(" ({}, frees {}+)", human_bytes(alloc), human_bytes(reclaim))
+        }
+        (Some(alloc), ReclaimableSize::UpTo(reclaim)) => {
+            format!(
+                " ({}, frees up to {})",
+                human_bytes(alloc),
+                human_bytes(reclaim)
+            )
+        }
+        (Some(alloc), ReclaimableSize::Measuring) => {
+            format!(" ({}, measuring)", human_bytes(alloc))
+        }
+        (Some(alloc), ReclaimableSize::NotApplicable) => {
+            format!(" ({})", human_bytes(alloc))
+        }
+        (None, ReclaimableSize::AtLeast(reclaim)) => {
+            format!(" (frees {}+)", human_bytes(reclaim))
+        }
+        (None, ReclaimableSize::UpTo(reclaim)) => {
+            format!(" (frees up to {})", human_bytes(reclaim))
+        }
+        (None, ReclaimableSize::Measuring) => " (measuring)".to_string(),
+        (None, ReclaimableSize::NotApplicable) => String::new(),
+    };
+
+    let mut line = format!("  - [{}] {}{}", item.safety.label(), item.title, size_part);
+
+    if let Some(path) = item.path.as_deref().filter(|p| !p.is_empty()) {
+        line.push_str(&format!(" — {path}"));
+    }
+    if !item.subtitle.is_empty() {
+        line.push_str(&format!(" ({})", item.subtitle));
+    }
+    if let Some(command) = item.command.as_deref().filter(|c| !c.is_empty()) {
+        line.push_str(&format!(" — command: `{command}`"));
+    }
+    line.push('\n');
+    line
 }
 
 pub(super) fn build_conversation_prompt(user_prompt: &str, history: &[ChatTurn]) -> String {

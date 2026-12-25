@@ -8,7 +8,10 @@ use gpui_kit::{
     AppContext as _, Context, Entity, Render, TestAppContext, VisualTestContext, Window,
 };
 use storage_saver_core::ai::{AiModel, AiProviderStatus, AiQuery, AiQueryEvent};
-use storage_saver_core::dev::{DevScanConfig, DevScanEvent, DevTrashOutcome, DevTrashRequest};
+use storage_saver_core::dev::{
+    DevScanConfig, DevScanEvent, DevTrashOutcome, DevTrashRequest, DockerRemoveBatchResult,
+    DockerRemoveOutcome, DockerRemoveRequest, DockerSnapshot, DockerState,
+};
 use storage_saver_core::scan::{ChildEntry, DiskSummary, LargestEvent, ScanEvent, TrashOutcome};
 
 use crate::backend::Backend;
@@ -47,6 +50,12 @@ pub struct FakeBackend {
     pub dev_stops: AtomicUsize,
     pub dev_trash_requests: Mutex<Vec<Vec<DevTrashRequest>>>,
     pub dev_trash_outcomes: Mutex<Option<Vec<DevTrashOutcome>>>,
+    pub docker_snapshot: Option<DockerSnapshot>,
+    pub docker_inspections: AtomicUsize,
+    pub docker_opens: AtomicUsize,
+    pub docker_open_error: Option<String>,
+    pub docker_remove_requests: Mutex<Vec<Vec<DockerRemoveRequest>>>,
+    pub docker_remove_result: Mutex<Option<DockerRemoveBatchResult>>,
     pub trashed: Mutex<Vec<String>>,
     pub queries: Mutex<Vec<AiQuery>>,
     /// How often a question was stopped.
@@ -176,6 +185,43 @@ impl Backend for FakeBackend {
                 }),
             })
             .collect()
+    }
+
+    fn inspect_docker(&self) -> DockerSnapshot {
+        self.docker_inspections.fetch_add(1, Ordering::Relaxed);
+        self.docker_snapshot.clone().unwrap_or(DockerSnapshot {
+            state: DockerState::Stopped {
+                disk_image_bytes: None,
+                disk_image_path: None,
+            },
+            scanned_at: 0,
+        })
+    }
+
+    fn remove_docker_items(&self, requests: &[DockerRemoveRequest]) -> DockerRemoveBatchResult {
+        self.docker_remove_requests
+            .lock()
+            .unwrap()
+            .push(requests.to_vec());
+        if let Some(result) = self.docker_remove_result.lock().unwrap().clone() {
+            return result;
+        }
+        DockerRemoveBatchResult {
+            outcomes: requests
+                .iter()
+                .map(|req| DockerRemoveOutcome {
+                    id: req.id.clone(),
+                    result: Ok(()),
+                })
+                .collect(),
+            disk_image_before: None,
+            disk_image_after: None,
+        }
+    }
+
+    fn open_docker_app(&self) -> Result<(), String> {
+        self.docker_opens.fetch_add(1, Ordering::Relaxed);
+        self.docker_open_error.clone().map_or(Ok(()), Err)
     }
 
     fn move_to_trash(&self, path: &str) -> Result<TrashOutcome, String> {

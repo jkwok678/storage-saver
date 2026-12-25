@@ -1,12 +1,13 @@
 //! Tracks developer cleanup items and Trash outcomes, live while the walk runs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_channel::Sender;
 use gpui_kit::{AppContext as _, Context, Task};
 use storage_saver_core::dev::{
     DevGroup, DevItem, DevItemKind, DevSafety, DevScanConfig, DevScanEvent, DevTrashOutcome,
+    DockerItem, DockerRemoveBatchResult, DockerSnapshot, DockerState,
 };
 use storage_saver_core::scan::TrashOutcome;
 
@@ -24,9 +25,14 @@ pub(super) struct DevScan {
     pub error: Option<String>,
     pub moved: HashMap<String, TrashOutcome>,
     pub move_errors: HashMap<String, String>,
+    pub docker: Option<DockerSnapshot>,
+    pub docker_loading: bool,
+    pub docker_removed: HashSet<String>,
+    pub docker_remove_errors: HashMap<String, String>,
     scanned: bool,
     /// Set while scanning. Dropping it closes the event channel, which stops the walk behind it.
     task: Option<Task<()>>,
+    docker_task: Option<Task<()>>,
 }
 
 impl DevScan {
@@ -38,8 +44,13 @@ impl DevScan {
             error: None,
             moved: HashMap::new(),
             move_errors: HashMap::new(),
+            docker: None,
+            docker_loading: false,
+            docker_removed: HashSet::new(),
+            docker_remove_errors: HashMap::new(),
             scanned: false,
             task: None,
+            docker_task: None,
         }
     }
 
@@ -58,6 +69,7 @@ impl DevScan {
         self.moved.clear();
         self.move_errors.clear();
         self.scanned = false;
+        self.refresh_docker(cx);
         cx.notify();
 
         let backend = self.backend.clone();
@@ -152,6 +164,93 @@ impl DevScan {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn refresh_docker(&mut self, cx: &mut Context<Self>) {
+        self.docker_loading = true;
+        self.docker_removed.clear();
+        self.docker_remove_errors.clear();
+        cx.notify();
+
+        let backend = self.backend.clone();
+        self.docker_task = Some(cx.spawn(async move |this, cx| {
+            let snapshot = cx
+                .background_spawn(async move { backend.inspect_docker() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.docker = Some(snapshot);
+                this.docker_loading = false;
+                this.docker_task = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub(super) fn record_docker_outcomes(
+        &mut self,
+        result: &DockerRemoveBatchResult,
+        cx: &mut Context<Self>,
+    ) {
+        for outcome in &result.outcomes {
+            match &outcome.result {
+                Ok(()) => {
+                    self.docker_removed.insert(outcome.id.clone());
+                    self.docker_remove_errors.remove(&outcome.id);
+                }
+                Err(err) => {
+                    self.docker_remove_errors
+                        .insert(outcome.id.clone(), err.clone());
+                }
+            }
+        }
+        if let Some(after) = result.disk_image_after
+            && let Some(snapshot) = self.docker.as_mut()
+        {
+            match &mut snapshot.state {
+                DockerState::NotInstalled {
+                    disk_image_bytes, ..
+                }
+                | DockerState::Stopped {
+                    disk_image_bytes, ..
+                }
+                | DockerState::RemoteContext {
+                    disk_image_bytes, ..
+                }
+                | DockerState::Running {
+                    disk_image_bytes, ..
+                }
+                | DockerState::Error {
+                    disk_image_bytes, ..
+                } => *disk_image_bytes = Some(after),
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn docker_is_removed(&self, id: &str) -> bool {
+        self.docker_removed.contains(id)
+    }
+
+    pub(super) fn docker_remove_error(&self, id: &str) -> Option<&str> {
+        self.docker_remove_errors.get(id).map(String::as_str)
+    }
+
+    pub(super) fn docker_items(&self) -> &[DockerItem] {
+        match self.docker.as_ref().map(|d| &d.state) {
+            Some(DockerState::Running { items, .. }) => items,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn docker_item_by_id(&self, id: &str) -> Option<&DockerItem> {
+        self.docker_items().iter().find(|item| item.id == id)
+    }
+
+    pub(super) fn docker_disk_bytes(&self) -> Option<u64> {
+        self.docker
+            .as_ref()
+            .and_then(|d| d.state.disk_image_bytes())
     }
 
     pub(super) fn is_moved(&self, id: &str) -> bool {

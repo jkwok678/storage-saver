@@ -113,6 +113,10 @@ impl AiAdvisorPanel {
         }
     }
 
+    pub(crate) fn ask(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(prompt, window, cx);
+    }
+
     pub(super) fn send(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
         let picker = self.picker.read(cx);
         let effort = picker.effort(cx);

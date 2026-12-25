@@ -10,7 +10,7 @@ use super::cli::{command_with_env, find_binary};
 use super::invocation::{
     CursorHome, PromptMode, TempPromptFile, claude_invocation, cursor_invocation, feed_stdin,
 };
-use super::prompt::{build_conversation_prompt, build_system_instructions};
+use super::prompt::{build_conversation_prompt, build_system_instructions_with_dev};
 use super::provider::{CLAUDE_EFFORTS, is_model_id};
 use super::recommend::{extract_recommendations, resolve_recommendations};
 use super::safety::{claude_settings, cursor_config};
@@ -78,7 +78,16 @@ pub fn query_ai(query: &AiQuery, on_event: impl Fn(AiQueryEvent)) -> Result<(), 
         return Ok(());
     }
 
-    let system_context = build_system_instructions(&snapshot);
+    let dev_snapshot = crate::dev::latest_dev_snapshot();
+    let docker_snapshot = crate::dev::latest_docker_snapshot();
+    let docker_summary = docker_snapshot
+        .as_ref()
+        .map(crate::dev::format_docker_prompt_summary);
+    let system_context = build_system_instructions_with_dev(
+        &snapshot,
+        dev_snapshot.as_ref(),
+        docker_summary.as_deref(),
+    );
     let conversation_prompt = build_conversation_prompt(&query.prompt, &query.history);
 
     let home_dir = platform::home_dir()
@@ -87,6 +96,7 @@ pub fn query_ai(query: &AiQuery, on_event: impl Fn(AiQueryEvent)) -> Result<(), 
     let work_dir = current_path
         .filter(|p| Path::new(p).is_dir())
         .unwrap_or(&home_dir);
+    let extra_dirs = temp_read_dirs();
 
     let settings = claude_settings();
     let mut prompt_files: Option<(TempPromptFile, TempPromptFile)> = None;
@@ -124,6 +134,7 @@ pub fn query_ai(query: &AiQuery, on_event: impl Fn(AiQueryEvent)) -> Result<(), 
                 &conversation_prompt,
                 &home_dir,
                 work_dir,
+                &extra_dirs,
                 model,
                 effort,
             );
@@ -152,6 +163,7 @@ pub fn query_ai(query: &AiQuery, on_event: impl Fn(AiQueryEvent)) -> Result<(), 
                 &workspace,
                 &home_dir,
                 work_dir,
+                &extra_dirs,
                 model,
             );
             c.args(&invocation.args);
@@ -278,4 +290,54 @@ pub fn query_ai(query: &AiQuery, on_event: impl Fn(AiQueryEvent)) -> Result<(), 
     });
 
     Ok(())
+}
+
+/// Existing temp directories the advisor may inspect read-only via `--add-dir`.
+fn temp_read_dirs() -> Vec<String> {
+    let mut dirs: Vec<String> = Vec::new();
+    let mut push_existing = |path: &Path| {
+        if !path.is_dir() {
+            return;
+        }
+        let s = path.to_string_lossy().into_owned();
+        if s.is_empty() {
+            return;
+        }
+        if !dirs
+            .iter()
+            .any(|seen| platform::paths_equal(Path::new(&s), Path::new(seen)))
+        {
+            dirs.push(s);
+        }
+    };
+
+    let temp_dir = std::env::temp_dir();
+    if let Ok(canon) = dunce::canonicalize(&temp_dir) {
+        push_existing(&canon);
+        if !platform::paths_equal(&canon, &temp_dir) {
+            push_existing(&temp_dir);
+        }
+    } else {
+        push_existing(&temp_dir);
+    }
+
+    let claude_tmp = std::env::var_os("CLAUDE_CODE_TMPDIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let claude_tmp = claude_tmp.or_else(|| {
+        // SAFETY: `getuid` has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        Some(std::path::PathBuf::from(format!(
+            "/private/tmp/claude-{uid}"
+        )))
+    });
+    if let Some(dir) = claude_tmp {
+        push_existing(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    push_existing(Path::new("/private/tmp"));
+
+    dirs
 }

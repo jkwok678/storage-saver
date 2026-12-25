@@ -2,7 +2,8 @@
 
 use storage_saver_core::ai::{self, AiModel, AiProviderStatus, AiQuery, AiQueryEvent};
 use storage_saver_core::dev::{
-    self, DevScanConfig, DevScanEvent, DevTrashOutcome, DevTrashRequest,
+    self, DevScanConfig, DevScanEvent, DevTrashOutcome, DevTrashRequest, DockerRemoveBatchResult,
+    DockerRemoveRequest, DockerSnapshot,
 };
 use storage_saver_core::scan::{self, DiskSummary, LargestEvent, ScanEvent, TrashOutcome};
 
@@ -42,6 +43,12 @@ pub trait Backend: Send + Sync {
     fn stop_developer_scan(&self);
 
     fn trash_dev_items(&self, requests: &[DevTrashRequest]) -> Vec<DevTrashOutcome>;
+
+    fn inspect_docker(&self) -> DockerSnapshot;
+
+    fn remove_docker_items(&self, requests: &[DockerRemoveRequest]) -> DockerRemoveBatchResult;
+
+    fn open_docker_app(&self) -> Result<(), String>;
 
     fn move_to_trash(&self, path: &str) -> Result<TrashOutcome, String>;
 
@@ -105,6 +112,18 @@ impl Backend for CoreBackend {
 
     fn trash_dev_items(&self, requests: &[DevTrashRequest]) -> Vec<DevTrashOutcome> {
         dev::trash_dev_items(requests)
+    }
+
+    fn inspect_docker(&self) -> DockerSnapshot {
+        dev::inspect_docker()
+    }
+
+    fn remove_docker_items(&self, requests: &[DockerRemoveRequest]) -> DockerRemoveBatchResult {
+        dev::remove_docker_items(requests)
+    }
+
+    fn open_docker_app(&self) -> Result<(), String> {
+        dev::open_docker_app()
     }
 
     fn move_to_trash(&self, path: &str) -> Result<TrashOutcome, String> {

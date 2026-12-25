@@ -109,6 +109,22 @@ impl Composer {
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
+    /// Puts `prompt` in the box, below whatever is being written there.
+    pub fn offer(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.text(cx);
+        if draft.contains(prompt) {
+            return;
+        }
+        let text = if draft.trim().is_empty() {
+            prompt.to_string()
+        } else {
+            format!("{draft}\n{prompt}")
+        };
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        cx.notify();
+    }
+
     /// Shows what the picker offers.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picker = self.picker.read(cx);

@@ -34,6 +34,7 @@ pub(super) fn claude_invocation(
     conversation: &str,
     home_dir: &str,
     work_dir: &str,
+    extra_dirs: &[String],
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Invocation {
@@ -68,10 +69,7 @@ pub(super) fn claude_invocation(
             args.extend(["--system-prompt-file".into(), (*system_file).into()]);
         }
     }
-    args.extend(["--add-dir".into(), home_dir.into()]);
-    if !platform::paths_equal(Path::new(work_dir), Path::new(home_dir)) {
-        args.extend(["--add-dir".into(), work_dir.into()]);
-    }
+    append_add_dirs(&mut args, home_dir, work_dir, extra_dirs);
     if let Some(model) = model {
         args.extend(["--model".into(), model.into()]);
     }
@@ -94,6 +92,7 @@ pub(super) fn cursor_invocation(
     workspace: &Path,
     home_dir: &str,
     work_dir: &str,
+    extra_dirs: &[String],
     model: Option<&str>,
 ) -> Invocation {
     let mut args: Vec<OsString> = [
@@ -108,10 +107,7 @@ pub(super) fn cursor_invocation(
     .map(OsString::from)
     .into();
     args.extend(["--workspace".into(), workspace.into()]);
-    args.extend(["--add-dir".into(), home_dir.into()]);
-    if !platform::paths_equal(Path::new(work_dir), Path::new(home_dir)) {
-        args.extend(["--add-dir".into(), work_dir.into()]);
-    }
+    append_add_dirs(&mut args, home_dir, work_dir, extra_dirs);
     if let Some(model) = model {
         args.extend(["--model".into(), model.into()]);
     }
@@ -122,6 +118,32 @@ pub(super) fn cursor_invocation(
         None
     };
     Invocation { args, stdin }
+}
+
+fn append_add_dirs(
+    args: &mut Vec<OsString>,
+    home_dir: &str,
+    work_dir: &str,
+    extra_dirs: &[String],
+) {
+    let mut added: Vec<&str> = Vec::new();
+    for dir in std::iter::once(home_dir)
+        .chain(std::iter::once(work_dir))
+        .chain(extra_dirs.iter().map(String::as_str))
+    {
+        if dir.is_empty() {
+            continue;
+        }
+        let path = Path::new(dir);
+        if added
+            .iter()
+            .any(|seen| platform::paths_equal(path, Path::new(seen)))
+        {
+            continue;
+        }
+        added.push(dir);
+        args.extend(["--add-dir".into(), dir.into()]);
+    }
 }
 
 /// Write `text` to the child's stdin on a thread, then close it. The child may exit without
@@ -228,6 +250,7 @@ mod tests {
             "question",
             "/Users/me",
             "/Users/me/work",
+            &[],
             Some("opus"),
             Some("high"),
         );
@@ -274,6 +297,7 @@ mod tests {
             "q",
             "/h",
             "/h",
+            &[],
             None,
             None,
         );
@@ -306,6 +330,7 @@ mod tests {
             &big,
             "C:\\Users\\me",
             "C:\\Users\\me\\work",
+            &[],
             Some("opus"),
             Some("high"),
         );
@@ -355,6 +380,7 @@ mod tests {
             Path::new("/tmp/empty"),
             "/Users/me",
             "/Users/me/work",
+            &[],
             Some("auto"),
         );
         assert_eq!(inv.stdin, None);
@@ -384,7 +410,15 @@ mod tests {
 
     #[test]
     fn cursor_argv_mode_skips_repeated_work_dir_and_unset_model() {
-        let inv = cursor_invocation(false, "combined", Path::new("/tmp/empty"), "/h", "/h", None);
+        let inv = cursor_invocation(
+            false,
+            "combined",
+            Path::new("/tmp/empty"),
+            "/h",
+            "/h",
+            &[],
+            None,
+        );
         assert_eq!(
             strings(&inv.args),
             [
@@ -415,6 +449,7 @@ mod tests {
             Path::new("C:\\Temp\\empty"),
             "C:\\Users\\me",
             "C:\\Users\\me\\work",
+            &[],
             Some("gpt-5"),
         );
         for arg in &inv.args {
@@ -429,9 +464,74 @@ mod tests {
         assert_eq!(inv.stdin.as_deref(), Some(big.as_str()));
     }
 
+    #[test]
+    fn extra_dirs_are_appended_and_deduplicated() {
+        let extras = vec![
+            String::new(),
+            "/Users/me".into(),
+            "/Users/me/work".into(),
+            "/private/tmp".into(),
+            "/private/tmp".into(),
+            "/private/tmp/claude-501".into(),
+        ];
+
+        let claude = claude_invocation(
+            PromptMode::Argv { settings: "{}" },
+            "s",
+            "q",
+            "/Users/me",
+            "/Users/me/work",
+            &extras,
+            None,
+            None,
+        );
+        let add_dirs = |args: &[OsString]| -> Vec<String> {
+            let args = strings(args);
+            args.windows(2)
+                .filter(|w| w[0] == "--add-dir")
+                .map(|w| w[1].to_string())
+                .collect()
+        };
+        assert_eq!(
+            add_dirs(&claude.args),
+            vec![
+                "/Users/me",
+                "/Users/me/work",
+                "/private/tmp",
+                "/private/tmp/claude-501",
+            ]
+        );
+
+        let cursor = cursor_invocation(
+            false,
+            "combined",
+            Path::new("/tmp/empty"),
+            "/Users/me",
+            "/Users/me/work",
+            &extras,
+            None,
+        );
+        assert_eq!(
+            add_dirs(&cursor.args),
+            vec![
+                "/Users/me",
+                "/Users/me/work",
+                "/private/tmp",
+                "/private/tmp/claude-501",
+            ]
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_case_insensitive_home_and_work_dir_dedup() {
+        let extras = vec![
+            String::new(),
+            "c:\\USERS\\me".into(),
+            "C:\\Users\\Me\\Work".into(),
+            "C:\\Users\\Me\\AppData\\Local\\Temp".into(),
+            "c:\\users\\me\\appdata\\local\\temp".into(),
+        ];
         let claude = claude_invocation(
             PromptMode::Stdin {
                 system_file: Path::new("C:\\Temp\\prompt.txt"),
@@ -441,6 +541,7 @@ mod tests {
             "q",
             "C:\\Users\\Me",
             "c:\\users\\me",
+            &extras,
             None,
             None,
         );
@@ -450,7 +551,7 @@ mod tests {
                 .iter()
                 .filter(|&&arg| arg == "--add-dir")
                 .count(),
-            1
+            3
         );
 
         let cursor = cursor_invocation(
@@ -459,6 +560,7 @@ mod tests {
             Path::new("C:\\Temp\\empty"),
             "C:\\Users\\Me",
             "c:\\users\\me",
+            &extras,
             None,
         );
         let cursor_args = strings(&cursor.args);
@@ -467,7 +569,7 @@ mod tests {
                 .iter()
                 .filter(|&&arg| arg == "--add-dir")
                 .count(),
-            1
+            3
         );
     }
 }

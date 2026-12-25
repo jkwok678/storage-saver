@@ -52,6 +52,8 @@ pub struct AiAdvisorPanel {
     /// How far the conversation could scroll when it was last drawn.
     scrollable: Rc<Cell<Pixels>>,
     focus: FocusHandle,
+    /// A question from elsewhere in the app, held until the accounts have been checked.
+    pending: Option<String>,
     _subscriptions: [Subscription; 6],
 }
 
@@ -83,7 +85,14 @@ impl AiAdvisorPanel {
             }),
             cx.observe(&trash, |_, _, cx| cx.notify()),
             cx.observe(&picker, |_, _, cx| cx.notify()),
-            cx.observe(&providers, |_, _, cx| cx.notify()),
+            cx.observe_in(&providers, window, |this, providers, window, cx| {
+                if !providers.read(cx).checking()
+                    && let Some(prompt) = this.pending.take()
+                {
+                    this.ask(&prompt, window, cx);
+                }
+                cx.notify();
+            }),
             cx.observe(&width, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &composer,
@@ -109,11 +118,36 @@ impl AiAdvisorPanel {
             scroll: ScrollHandle::new(),
             scrollable: Rc::default(),
             focus: cx.focus_handle(),
+            pending: None,
             _subscriptions: subscriptions,
         }
     }
 
+    /// Asks a question from elsewhere in the app. One that cannot be sent now is left in the box.
+    pub(crate) fn ask(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.providers.read(cx).checking() {
+            self.pending = Some(prompt.into());
+            return;
+        }
+        let provider = self.picker.read(cx).provider();
+        if !self.providers.read(cx).connected(provider) || !self.submit(prompt, cx) {
+            self.composer
+                .update(cx, |composer, cx| composer.offer(prompt, window, cx));
+        } else if self.composer.update(cx, |composer, cx| composer.text(cx)) == prompt {
+            self.composer
+                .update(cx, |composer, cx| composer.clear(window, cx));
+        }
+    }
+
     pub(super) fn send(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submit(prompt, cx) {
+            self.composer
+                .update(cx, |composer, cx| composer.clear(window, cx));
+        }
+    }
+
+    /// False, and nothing sent, while a reply is on its way.
+    fn submit(&mut self, prompt: &str, cx: &mut Context<Self>) -> bool {
         let picker = self.picker.read(cx);
         let effort = picker.effort(cx);
         let ask = Ask {
@@ -124,10 +158,7 @@ impl AiAdvisorPanel {
             effort: effort.and_then(|effort| effort.effort),
             current_path: self.state.read(cx).path().into(),
         };
-        if self.chat.update(cx, |chat, cx| chat.send(prompt, ask, cx)) {
-            self.composer
-                .update(cx, |composer, cx| composer.clear(window, cx));
-        }
+        self.chat.update(cx, |chat, cx| chat.send(prompt, ask, cx))
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {

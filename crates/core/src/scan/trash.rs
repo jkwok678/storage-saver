@@ -43,7 +43,10 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".codex/memories",
     ".codex/skills",
     ".codex/sqlite",
+    ".codex/AGENTS.md",
     // OpenCode
+    ".config/opencode",
+    ".local/share/opencode/mcp-auth.json",
     ".local/share/opencode/auth.json",
     ".local/share/opencode/opencode.db",
     // T3 Code
@@ -52,6 +55,8 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".t3/userdata/providers",
     ".t3/userdata/client-settings.json",
     ".t3/userdata/desktop-settings.json",
+    ".t3/userdata/settings.json",
+    ".t3/userdata/keybindings.json",
     ".t3/userdata/statev2.sqlite",
     ".t3/userdata/server-owner.sqlite",
     // Pi
@@ -61,15 +66,35 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".cursor/mcp.json",
     ".cursor/cli-config.json",
     ".cursor/acp-config.json",
+    ".cursor/argv.json",
+    ".cursor/agents",
+    ".cursor/plugins",
+    ".cursor/skills-cursor",
+    ".cursor/sandbox-policies",
     // Gemini / Antigravity
     ".gemini/GEMINI.md",
     ".gemini/jetski-standalone-oauth-token",
     ".gemini/antigravity-ide/mcp_config.json",
+    ".gemini/oauth_creds.json",
+    ".gemini/google_accounts.json",
+    ".gemini/settings.json",
+    ".gemini/config",
+    ".gemini/antigravity/mcp_config.json",
+    ".gemini/antigravity-backup/mcp_config.json",
+    ".gemini/antigravity-cli/settings.json",
+    ".gemini/antigravity-acp/settings.json",
 ];
 
 const DOCKER_DISK_IMAGES: &[&str] = &["docker.raw", "docker_data.vhdx"];
 
-const CODEX_PROTECTED: &[&str] = &["auth.json", "config.toml", "memories", "skills", "sqlite"];
+const CODEX_PROTECTED: &[&str] = &[
+    "auth.json",
+    "config.toml",
+    "memories",
+    "skills",
+    "sqlite",
+    "AGENTS.md",
+];
 const CLAUDE_PROTECTED: &[&str] = &[
     "settings.json",
     "settings.local.json",
@@ -178,7 +203,52 @@ pub(crate) fn holds_credentials_under(
         .any(|cred| path_lower.starts_with(&cred) || cred.starts_with(&path_lower))
 }
 
-fn with_canonical(path: Option<PathBuf>) -> Vec<PathBuf> {
+/// Claude Code keeps a project's memory in `<config dir>/projects/<project>/memory`. Whether
+/// `path` is that, is inside it, or is a folder that would take it along. Transcripts beside it
+/// are not covered.
+pub(crate) fn holds_claude_memory(path: &Path, claude_dirs: &[PathBuf]) -> bool {
+    let path_lower = lowercase(path);
+    claude_dirs
+        .iter()
+        .flat_map(|dir| with_canonical(Some(dir.join("projects"))))
+        .any(|projects| {
+            let projects_lower = lowercase(&projects);
+            if projects_lower.starts_with(&path_lower) {
+                return any_project_has_memory(&projects);
+            }
+            let Ok(rel) = path_lower.strip_prefix(&projects_lower) else {
+                return false;
+            };
+            let mut parts = rel.components().skip(1);
+            match parts.next() {
+                Some(part) => part
+                    .as_os_str()
+                    .to_str()
+                    .is_some_and(|name| name == "memory" || name == "memory.md"),
+                // A project folder itself.
+                None => has_memory(path),
+            }
+        })
+}
+
+fn has_memory(project: &Path) -> bool {
+    ["memory", "MEMORY.md"]
+        .iter()
+        .any(|name| fs::symlink_metadata(project.join(name)).is_ok())
+}
+
+fn any_project_has_memory(projects: &Path) -> bool {
+    match fs::read_dir(projects) {
+        Ok(entries) => entries.flatten().any(|entry| has_memory(&entry.path())),
+        // When in doubt, keep it.
+        Err(err) => !matches!(
+            err.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
+pub(crate) fn with_canonical(path: Option<PathBuf>) -> Vec<PathBuf> {
     let Some(path) = path else {
         return Vec::new();
     };
@@ -199,6 +269,14 @@ fn holds_credentials(path: &Path) -> bool {
     let codex_homes = with_canonical(env_dir("CODEX_HOME"));
     let claude_dirs = with_canonical(env_dir("CLAUDE_CONFIG_DIR"));
     let pi_dirs = with_canonical(env_dir("PI_CODING_AGENT_DIR"));
+    let memory_dirs: Vec<PathBuf> = homes
+        .iter()
+        .map(|home| home.join(".claude"))
+        .chain(claude_dirs.iter().cloned())
+        .collect();
+    if holds_claude_memory(path, &memory_dirs) {
+        return true;
+    }
     if homes
         .iter()
         .any(|home| is_protected_ai_sqlite(path, Some(home), None))

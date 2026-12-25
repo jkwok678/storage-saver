@@ -11,6 +11,10 @@ use super::types::{
 
 const DAY_SECS: u64 = 86_400;
 
+/// Limits for walking a history folder. Beyond them its age is treated as unknown.
+const HISTORY_MAX_DEPTH: usize = 8;
+const HISTORY_MAX_ENTRIES: usize = 20_000;
+
 const CLAUDE_KNOWN_NAMES: &[&str] = &[
     "cache",
     "debug",
@@ -125,10 +129,19 @@ fn detect_claude(
     }
     detected_tools.push("Claude");
 
-    for (name, label) in [
-        ("cache", "Claude cache"),
-        ("debug", "Claude debug logs"),
-        ("paste-cache", "Claude paste cache"),
+    for (name, label, subtitle, explanation) in [
+        (
+            "cache",
+            "Claude cache",
+            "Cache",
+            "Rebuilt automatically when needed.",
+        ),
+        (
+            "debug",
+            "Claude debug logs",
+            "Logs",
+            "Debug logs from Claude Code. New ones are written as needed.",
+        ),
     ] {
         push_dir_item(
             items,
@@ -136,10 +149,19 @@ fn detect_claude(
             DevItemKind::AiToolCache,
             DevSafety::Safe,
             label,
-            "Cache",
-            "Rebuilt automatically when needed.",
+            subtitle,
+            explanation,
         );
     }
+    push_dir_item(
+        items,
+        claude_dir.join("paste-cache"),
+        DevItemKind::AiToolHistory,
+        DevSafety::Review,
+        "Claude paste cache",
+        "Saved history",
+        "Text you pasted into Claude Code, which your prompt history refers to. It is not rebuilt.",
+    );
 
     // Old per-project session transcripts and matching sibling directories (never memory or project dir).
     let projects_dir = claude_dir.join("projects");
@@ -188,7 +210,7 @@ fn detect_claude(
                     }
                 } else if ft.is_dir() {
                     let name = name.to_owned();
-                    subdirs.push((path, name, modified_secs(&meta)));
+                    subdirs.push((path, name));
                 }
             }
 
@@ -205,8 +227,11 @@ fn detect_claude(
                     Some(mtime),
                 );
             }
-            for (path, name, mtime) in subdirs {
-                if old_stems.contains(&name) {
+            for (path, name) in subdirs {
+                if old_stems.contains(&name)
+                    && let Some(mtime) = newest_mtime(&path)
+                    && mtime < old_cutoff
+                {
                     push_guarded_item(
                         items,
                         path,
@@ -215,7 +240,7 @@ fn detect_claude(
                         format!("Claude session data: {name}"),
                         subtitle.clone(),
                         "Sibling data directory for an old Claude session transcript.",
-                        mtime,
+                        Some(mtime),
                     );
                 }
             }
@@ -262,7 +287,7 @@ fn detect_codex(
         );
     }
 
-    push_old_entries(
+    push_old_files(
         items,
         &codex_dir.join("sessions"),
         old_cutoff,
@@ -270,7 +295,7 @@ fn detect_codex(
         "Codex session",
         "Old Codex session history. Review before removing.",
     );
-    push_old_entries(
+    push_old_files(
         items,
         &codex_dir.join("archived_sessions"),
         old_cutoff,
@@ -468,7 +493,7 @@ fn detect_pi(
     }
     detected_tools.push("Pi");
 
-    push_old_entries(
+    push_old_files(
         items,
         &pi_dir.join("sessions"),
         old_cutoff,
@@ -513,11 +538,11 @@ fn detect_gemini(env: &DevEnv, detected_tools: &mut Vec<&'static str>, items: &m
     push_dir_item(
         items,
         gemini_dir.join("tmp"),
-        DevItemKind::AiToolCache,
-        DevSafety::Safe,
-        "Gemini temp files",
-        "Cache",
-        "Rebuilt automatically when needed.",
+        DevItemKind::AiToolHistory,
+        DevSafety::Review,
+        "Gemini CLI history and temp files",
+        "Saved history",
+        "Gemini CLI keeps chat history, checkpoints and shell history here as well as temporary files. Removing it deletes them for good once the Trash is emptied.",
     );
     push_dir_item(
         items,
@@ -573,6 +598,8 @@ fn rotated_logs(dir: &Path, log_cutoff: u64) -> Vec<(PathBuf, u64)> {
         .collect()
 }
 
+/// Offer each direct child of `dir` that nothing has written to since the cutoff. A folder is
+/// judged by the newest file anywhere inside it, since its own time says little about that.
 fn push_old_entries(
     items: &mut Vec<DevItem>,
     dir: &Path,
@@ -594,15 +621,16 @@ fn push_old_entries(
             continue;
         };
         let ft = meta.file_type();
-        if ft.is_symlink() || !(ft.is_file() || ft.is_dir()) {
-            continue;
-        }
-        let Some(mtime) = modified_secs(&meta) else {
+        let mtime = if ft.is_file() {
+            modified_secs(&meta)
+        } else if ft.is_dir() {
+            newest_mtime(&path)
+        } else {
+            None
+        };
+        let Some(mtime) = mtime.filter(|mtime| *mtime < old_cutoff) else {
             continue;
         };
-        if mtime >= old_cutoff {
-            continue;
-        }
         let name = file_name_lossy(&path);
         push_guarded_item(
             items,
@@ -615,6 +643,98 @@ fn push_old_entries(
             Some(mtime),
         );
     }
+}
+
+/// Offer old files one by one, however deeply they are filed (Codex uses `YYYY/MM/DD`), so a
+/// folder holding recent sessions is never offered as a whole. Links are not followed.
+fn push_old_files(
+    items: &mut Vec<DevItem>,
+    dir: &Path,
+    old_cutoff: u64,
+    old_session_days: u64,
+    title_prefix: &str,
+    explanation: &str,
+) {
+    if !is_real_dir(dir) {
+        return;
+    }
+    let subtitle = format!("Older than {old_session_days} days");
+    let mut old = Vec::new();
+    // Files missed by an incomplete walk are simply not offered.
+    walk_history(dir, &mut |path, meta| {
+        if meta.file_type().is_file()
+            && let Some(mtime) = modified_secs(meta)
+            && mtime < old_cutoff
+        {
+            old.push((path.to_path_buf(), mtime));
+        }
+    });
+    old.sort();
+    for (path, mtime) in old {
+        let name = file_name_lossy(&path);
+        push_guarded_item(
+            items,
+            path,
+            DevItemKind::AiToolHistory,
+            DevSafety::Review,
+            format!("{title_prefix}: {name}"),
+            subtitle.clone(),
+            explanation,
+            Some(mtime),
+        );
+    }
+}
+
+/// The newest time on `dir` or anything inside it. `None` when it could not all be checked.
+fn newest_mtime(dir: &Path) -> Option<u64> {
+    let mut newest = modified_secs(&fs::symlink_metadata(dir).ok()?)?;
+    let mut unknown = false;
+    let complete = walk_history(dir, &mut |_, meta| match modified_secs(meta) {
+        Some(mtime) => newest = newest.max(mtime),
+        None => unknown = true,
+    });
+    (complete && !unknown).then_some(newest)
+}
+
+/// Visit every file and folder below `dir` without following links, within fixed limits.
+/// Returns whether everything was visited.
+fn walk_history(dir: &Path, visit: &mut dyn FnMut(&Path, &Metadata)) -> bool {
+    let mut complete = true;
+    let mut seen = 0usize;
+    let mut pending = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            complete = false;
+            continue;
+        };
+        for entry in entries {
+            seen += 1;
+            if seen > HISTORY_MAX_ENTRIES {
+                return false;
+            }
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
+            };
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                complete = false;
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            visit(&path, &meta);
+            if meta.file_type().is_dir() {
+                if depth < HISTORY_MAX_DEPTH {
+                    pending.push((path, depth + 1));
+                } else {
+                    complete = false;
+                }
+            }
+        }
+    }
+    complete
 }
 
 fn push_sqlite_files(items: &mut Vec<DevItem>, dir: &Path, tool_label: &str) {
@@ -968,7 +1088,9 @@ mod tests {
         fs::create_dir_all(xdg_data.join("opencode/weird")).unwrap();
         fs::write(xdg_data.join("opencode/opencode.db"), b"db").unwrap();
 
-        fs::create_dir_all(root.join(".pi/agent/sessions/s1")).unwrap();
+        let pi_sessions = root.join(".pi").join("agent").join("sessions");
+        fs::create_dir_all(pi_sessions.join("proj")).unwrap();
+        fs::write(pi_sessions.join("proj").join("s1.jsonl"), b"{}").unwrap();
         fs::create_dir_all(root.join(".pi/agent/extra")).unwrap();
         fs::create_dir_all(root.join(".cursor/chats")).unwrap();
         fs::create_dir_all(root.join(".gemini/tmp")).unwrap();
@@ -1013,7 +1135,7 @@ mod tests {
         assert!(
             items
                 .iter()
-                .any(|i| i.title == "Pi session: s1" && i.safety == DevSafety::Review)
+                .any(|i| i.title == "Pi session: s1.jsonl" && i.safety == DevSafety::Review)
         );
         assert!(
             items
@@ -1028,7 +1150,9 @@ mod tests {
         assert!(
             items
                 .iter()
-                .any(|i| i.title == "Gemini temp files" && i.safety == DevSafety::Safe)
+                .any(|i| i.title == "Gemini CLI history and temp files"
+                    && i.kind == DevItemKind::AiToolHistory
+                    && i.safety == DevSafety::Review)
         );
         assert!(
             items
@@ -1051,6 +1175,143 @@ mod tests {
             "OpenCode, Pi, Cursor, Gemini / Antigravity"
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn set_mtime(file: &Path, secs: u64) {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn item_for<'a>(items: &'a [DevItem], path: &Path) -> Option<&'a DevItem> {
+        let path = path.to_string_lossy();
+        items
+            .iter()
+            .find(|i| i.path.as_deref() == Some(path.as_ref()))
+    }
+
+    #[test]
+    fn session_history_is_offered_file_by_file() {
+        let root = make_temp_root("sessions-by-file");
+        let codex = root.join(".codex");
+        let day = codex.join("sessions").join("2026").join("01").join("02");
+        let archived = codex.join("archived_sessions");
+        let pi = root.join(".pi").join("agent").join("sessions").join("proj");
+        for dir in [&day, &archived, &pi] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let now = now_secs();
+        // "Today" is 40 days on, so files written now are old.
+        let today = now + 40 * DAY_SECS;
+        for dir in [&day, &archived, &pi] {
+            fs::write(dir.join("old.jsonl"), b"{}").unwrap();
+            fs::write(dir.join("new.jsonl"), b"{}").unwrap();
+            set_mtime(&dir.join("new.jsonl"), today);
+        }
+
+        let items = detect_ai_tools(&test_env(root.clone(), today), &DevScanConfig::default());
+
+        for dir in [&day, &archived, &pi] {
+            let old = item_for(&items, &dir.join("old.jsonl")).unwrap();
+            assert_eq!(old.safety, DevSafety::Review);
+            assert!(old.modified.unwrap() < today - 30 * DAY_SECS);
+            assert!(item_for(&items, &dir.join("new.jsonl")).is_none());
+            assert!(item_for(&items, dir).is_none());
+        }
+        assert!(item_for(&items, &codex.join("sessions").join("2026")).is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn claude_history_folders_are_aged_by_their_newest_file() {
+        let root = make_temp_root("newest-nested");
+        let claude = root.join(".claude");
+        let history = claude.join("file-history");
+        let project = claude.join("projects").join("-Users-alice-demo");
+        for dir in [
+            history.join("idle").join("deep"),
+            history.join("busy").join("deep"),
+            project.join("idle"),
+            project.join("busy"),
+        ] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("snap"), b"x").unwrap();
+        }
+        fs::write(project.join("idle.jsonl"), b"{}").unwrap();
+        fs::write(project.join("busy.jsonl"), b"{}").unwrap();
+        let today = now_secs() + 40 * DAY_SECS;
+        set_mtime(&history.join("busy").join("deep").join("snap"), today);
+        set_mtime(&project.join("busy").join("snap"), today);
+        set_mtime(&history.join("idle").join("deep").join("snap"), 1_000);
+
+        let items = detect_ai_tools(&test_env(root.clone(), today), &DevScanConfig::default());
+
+        let idle = item_for(&items, &history.join("idle")).unwrap();
+        // The folders themselves are newer than the backdated file.
+        assert!(idle.modified.unwrap() > 1_000);
+        assert!(item_for(&items, &project.join("idle")).is_some());
+        assert!(item_for(&items, &history.join("busy")).is_none());
+        assert!(item_for(&items, &project.join("busy")).is_none());
+        // The transcript itself has not been written to.
+        assert!(item_for(&items, &project.join("busy.jsonl")).is_some());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_too_deep_to_check_has_no_known_age() {
+        let root = make_temp_root("too-deep");
+        let mut deep = root.join("a");
+        fs::create_dir_all(&deep).unwrap();
+        assert!(newest_mtime(&root).is_some());
+        for _ in 0..=HISTORY_MAX_DEPTH {
+            deep = deep.join("d");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        assert_eq!(newest_mtime(&root), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_walk_does_not_follow_links() {
+        let root = make_temp_root("history-links");
+        let outside = make_temp_root("history-links-outside");
+        fs::write(outside.join("elsewhere.jsonl"), b"{}").unwrap();
+        let sessions = root.join(".codex").join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        std::os::unix::fs::symlink(&outside, sessions.join("link")).unwrap();
+
+        let env = test_env(root.clone(), now_secs() + 40 * DAY_SECS);
+        let items = detect_ai_tools(&env, &DevScanConfig::default());
+        assert!(!items.iter().any(|i| i.title.contains("elsewhere")));
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn pasted_content_is_not_called_safe() {
+        let root = make_temp_root("paste");
+        let paste = root.join(".claude").join("paste-cache");
+        fs::create_dir_all(&paste).unwrap();
+        let items = detect_ai_tools(
+            &test_env(root.clone(), now_secs()),
+            &DevScanConfig::default(),
+        );
+        assert_eq!(item_for(&items, &paste).unwrap().safety, DevSafety::Review);
         let _ = fs::remove_dir_all(&root);
     }
 }

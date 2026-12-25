@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::OpenSettings;
 use crate::ai::{AiAdvisorPanel, AiPanelEvent, AiProviders, style};
 use crate::browse::BrowseView;
-use crate::developer::DeveloperView;
+use crate::developer::{DeveloperEvent, DeveloperView};
 use crate::diskmap::DiskMapView;
 use crate::format::format_bytes;
 use crate::icons::AppIcon;
@@ -72,6 +72,7 @@ pub struct Shell {
     _state_changed: Subscription,
     _updates_changed: Subscription,
     ai_events: Option<Subscription>,
+    developer_events: Option<Subscription>,
 }
 
 impl Shell {
@@ -97,6 +98,7 @@ impl Shell {
             _state_changed: cx.observe(&state, |_, _, cx| cx.notify()),
             _updates_changed: cx.observe(&updates, |_, _, cx| cx.notify()),
             ai_events: None,
+            developer_events: None,
             state,
             updates,
         }
@@ -108,6 +110,7 @@ impl Shell {
         }
         let state = self.state.clone();
         self.view = view;
+        self.developer_events = None;
         self.content = match view {
             View::Browse => Content::Browse(cx.new(|cx| BrowseView::new(state, window, cx))),
             View::DiskMap => Content::DiskMap(cx.new(|cx| DiskMapView::new(state, window, cx))),
@@ -115,7 +118,17 @@ impl Shell {
                 Content::LargestFiles(cx.new(|cx| LargestFilesView::new(state, window, cx)))
             }
             View::Developer => {
-                Content::Developer(cx.new(|cx| DeveloperView::new(state, window, cx)))
+                let dev = cx.new(|cx| DeveloperView::new(state, window, cx));
+                self.developer_events = Some(cx.subscribe_in(
+                    &dev,
+                    window,
+                    |this, _, event: &DeveloperEvent, window, cx| match event {
+                        DeveloperEvent::AskAi { prompt } => {
+                            this.open_ai_with_prompt(prompt, window, cx);
+                        }
+                    },
+                ));
+                Content::Developer(dev)
             }
             View::Settings => {
                 let (providers, updates) = (self.providers.clone(), self.updates.clone());
@@ -125,24 +138,43 @@ impl Shell {
         cx.notify();
     }
 
+    fn ensure_ai_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<AiAdvisorPanel> {
+        if let Some(panel) = &self.ai_panel {
+            return panel.clone();
+        }
+        let (state, providers) = (self.state.clone(), self.providers.clone());
+        let panel = cx.new(|cx| AiAdvisorPanel::new(state, providers, window, cx));
+        self.ai_events = Some(cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &AiPanelEvent, window, cx| match event {
+                AiPanelEvent::Close => {
+                    this.ai_open = false;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }
+                AiPanelEvent::OpenSettings => this.show(View::Settings, window, cx),
+            },
+        ));
+        self.ai_panel = Some(panel.clone());
+        panel
+    }
+
+    fn open_ai_with_prompt(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai_open = true;
+        let panel = self.ensure_ai_panel(window, cx);
+        panel.update(cx, |panel, cx| panel.ask(prompt, window, cx));
+        cx.notify();
+    }
+
     pub(crate) fn toggle_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai_open = !self.ai_open;
-        if self.ai_panel.is_none() {
-            let (state, providers) = (self.state.clone(), self.providers.clone());
-            let panel = cx.new(|cx| AiAdvisorPanel::new(state, providers, window, cx));
-            self.ai_events = Some(cx.subscribe_in(
-                &panel,
-                window,
-                |this, _, event: &AiPanelEvent, window, cx| match event {
-                    AiPanelEvent::Close => {
-                        this.ai_open = false;
-                        this.focus.focus(window, cx);
-                        cx.notify();
-                    }
-                    AiPanelEvent::OpenSettings => this.show(View::Settings, window, cx),
-                },
-            ));
-            self.ai_panel = Some(panel);
+        if self.ai_open {
+            self.ensure_ai_panel(window, cx);
         }
         cx.notify();
     }
@@ -461,5 +493,69 @@ mod tests {
         panel.update(cx, |_, cx| cx.emit(AiPanelEvent::Close));
         cx.run_until_parked();
         assert!(!shell.read_with(cx, |shell, _| shell.ai_open));
+    }
+
+    #[gpui_kit::test]
+    fn ask_ai_from_developer_opens_advisor_and_sends_question(cx: &mut TestAppContext) {
+        use storage_saver_core::dev::{
+            DevGroup, DevItem, DevItemKind, DevSafety, DevScanEvent, ReclaimableSize,
+        };
+
+        let backend = Arc::new(FakeBackend {
+            summary: Some(DiskSummary {
+                total: 1000,
+                available: 250,
+                used: 750,
+            }),
+            providers: vec![crate::ai::tests::provider("claude", true)],
+            dev_events: vec![
+                DevScanEvent::Discovered {
+                    items: vec![DevItem {
+                        id: "temp-mystery".into(),
+                        group: DevGroup::TempFiles,
+                        kind: DevItemKind::TempEntry,
+                        title: "mystery-cache".into(),
+                        subtitle: "Temp folder".into(),
+                        explanation: "Temporary files.".into(),
+                        path: Some("/tmp/mystery-cache".into()),
+                        safety: DevSafety::Review,
+                        command: None,
+                        allocated_bytes: Some(5 * 1024 * 1024),
+                        reclaimable: ReclaimableSize::UpTo(5 * 1024 * 1024),
+                        modified: None,
+                    }],
+                },
+                DevScanEvent::Done,
+            ],
+            ..Default::default()
+        });
+        let (shell, cx) = open_view(backend.clone(), "/", cx, |state, window, cx| {
+            let updates =
+                cx.new(|cx| Updates::new(Arc::new(FakeUpdates::default()), state.clone(), cx));
+            Shell::new(state, updates, window, cx)
+        });
+
+        shell.update_in(cx, |shell, window, cx| {
+            shell.show(View::Developer, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |shell, _| shell.ai_open));
+
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(("expand", 0usize), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(("ask-ai", 0usize), cx);
+        });
+        cx.run_until_parked();
+
+        assert!(shell.read_with(cx, |shell, _| shell.ai_open));
+        let queries = backend.queries.lock().unwrap();
+        assert_eq!(queries.len(), 1);
+        assert!(queries[0].prompt.contains("/tmp/mystery-cache"));
+        assert!(queries[0].prompt.contains("mystery-cache"));
     }
 }

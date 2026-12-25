@@ -236,9 +236,9 @@ impl Os {
     /// Questions the AI Advisor suggests.
     pub fn starter_prompts(self) -> [&'static str; 4] {
         [
-            "What can I safely delete right now to free up space?",
-            "Analyze the current folder and tell me what is taking space",
-            "Explain my largest files and what can be cleaned up",
+            "What developer or temp files can I clean up first?",
+            "Investigate unknown folders in my temp directories",
+            "Which projects haven't I touched in months?",
             match self {
                 Self::Mac => "Find developer caches, DerivedData, and build artifacts",
                 Self::Windows => "Find developer caches, temp files, and build artifacts",

@@ -230,6 +230,12 @@ pub(crate) fn notable_locations() -> Vec<Notable> {
         .collect()
 }
 
+/// Claude Code's temp tree, `claude` in the temp folder, and the folder `CLAUDE_CODE_TMPDIR`
+/// names.
+pub(crate) fn claude_temp_dirs(tmpdir: Option<&Path>) -> Vec<PathBuf> {
+    super::claude_temp_dirs_in(tmpdir, "claude", &[env::temp_dir()])
+}
+
 /// Keys and sign-ins under the profile, besides those every system shares.
 pub(crate) const CREDENTIAL_PATHS: &[&str] = &[
     "AppData/Roaming/gnupg",
@@ -240,6 +246,10 @@ pub(crate) const CREDENTIAL_PATHS: &[&str] = &[
     "AppData/Local/Microsoft/Credentials",
     "AppData/Local/Docker",
     "AppData/Roaming/Docker",
+    // Cursor keeps its sign-in and chats in global storage.
+    "AppData/Roaming/Cursor/auth.json",
+    "AppData/Roaming/Cursor/User/globalStorage",
+    "AppData/Roaming/Cursor/User/settings.json",
 ];
 
 /// Personal data under the profile the advisor has no reason to open.
@@ -249,6 +259,7 @@ pub(crate) const PRIVATE_PATHS: &[&str] = &[
     "AppData/Local/BraveSoftware",
     "AppData/Roaming/Mozilla/Firefox",
     "AppData/Local/Microsoft/Outlook",
+    "AppData/Roaming/Cursor/User",
 ];
 
 /// Folders under the profile that apps fill again on their own, safe to delete as a whole.

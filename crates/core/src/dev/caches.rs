@@ -86,15 +86,11 @@ pub(crate) fn detect_caches_with(env: &DevEnv, overrides: &CacheOverrides) -> Ve
 
     // Safe caches (re-downloaded or rebuilt automatically when needed).
     let mut npm_candidates = Vec::new();
+    // An override can name any folder, so only what is clearly a cache inside it is offered.
     if let Some(npm_cache) = &overrides.npm_config_cache
         && is_real_dir(npm_cache)
     {
-        let cacache = npm_cache.join("_cacache");
-        if is_real_dir(&cacache) {
-            npm_candidates.push(cacache);
-        } else {
-            npm_candidates.push(npm_cache.clone());
-        }
+        npm_candidates.push(npm_cache.join("_cacache"));
     }
     if let Some(home) = &env.home {
         npm_candidates.push(home.join(".npm").join("_cacache"));
@@ -148,7 +144,9 @@ pub(crate) fn detect_caches_with(env: &DevEnv, overrides: &CacheOverrides) -> Ve
     );
 
     let mut uv_candidates = Vec::new();
-    if let Some(uv_cache) = &overrides.uv_cache_dir {
+    if let Some(uv_cache) = &overrides.uv_cache_dir
+        && looks_like_uv_cache(uv_cache)
+    {
         uv_candidates.push(uv_cache.clone());
     }
     if let Some(home) = &env.home {
@@ -233,7 +231,9 @@ pub(crate) fn detect_caches_with(env: &DevEnv, overrides: &CacheOverrides) -> Ve
     );
 
     let mut go_candidates = Vec::new();
-    if let Some(gomodcache) = &overrides.gomodcache {
+    if let Some(gomodcache) = &overrides.gomodcache
+        && is_real_dir(&gomodcache.join("cache").join("download"))
+    {
         go_candidates.push(gomodcache.clone());
     }
     if let Some(gopath) = &overrides.gopath {
@@ -274,6 +274,30 @@ pub(crate) fn detect_caches_with(env: &DevEnv, overrides: &CacheOverrides) -> Ve
     );
 
     items
+}
+
+/// uv tags its cache folder and keeps versioned buckets such as `wheels-v5` in it.
+fn looks_like_uv_cache(dir: &Path) -> bool {
+    if !is_real_dir(dir) {
+        return false;
+    }
+    if fs::symlink_metadata(dir.join("CACHEDIR.TAG")).is_ok_and(|meta| meta.is_file()) {
+        return true;
+    }
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_type().is_ok_and(|ft| ft.is_dir())
+                && entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.rsplit_once("-v"))
+                    .is_some_and(|(bucket, version)| {
+                        !bucket.is_empty()
+                            && !version.is_empty()
+                            && version.bytes().all(|b| b.is_ascii_digit())
+                    })
+        })
+    })
 }
 
 struct CacheMeta<'a> {
@@ -461,23 +485,39 @@ mod tests {
     }
 
     #[test]
-    fn npm_config_cache_falls_back_to_dir_when_no_cacache() {
-        let home = make_temp_dir("npm-fallback");
-        let custom_npm = home.join("custom-npm");
-        fs::create_dir_all(&custom_npm).unwrap();
-
+    fn overrides_are_offered_only_with_evidence_of_a_cache() {
+        let home = make_temp_dir("overrides");
+        let npm = home.join("custom-npm");
+        let uv = home.join("custom-uv");
+        let go = home.join("custom-go");
+        for dir in [&npm, &uv, &go] {
+            fs::create_dir_all(dir.join("my-project")).unwrap();
+        }
         let overrides = CacheOverrides {
-            npm_config_cache: Some(custom_npm.clone()),
+            npm_config_cache: Some(npm.clone()),
+            uv_cache_dir: Some(uv.clone()),
+            gomodcache: Some(go.clone()),
             ..CacheOverrides::default()
         };
+        let env = test_env(home.clone());
+        let paths = || -> Vec<String> {
+            detect_caches_with(&env, &overrides)
+                .into_iter()
+                .filter_map(|item| item.path)
+                .collect()
+        };
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        assert_eq!(paths(), Vec::<String>::new());
 
-        let items = detect_caches_with(&test_env(home.clone()), &overrides);
-        assert_eq!(items.len(), 1, "{items:?}");
-        assert_eq!(items[0].title, "npm cache");
-        assert_eq!(
-            items[0].path.as_deref(),
-            Some(custom_npm.to_string_lossy().as_ref())
-        );
+        fs::create_dir_all(npm.join("_cacache")).unwrap();
+        fs::create_dir_all(uv.join("wheels-v5")).unwrap();
+        fs::create_dir_all(go.join("cache").join("download")).unwrap();
+        assert_eq!(paths(), [text(&npm.join("_cacache")), text(&uv), text(&go)]);
+
+        fs::remove_dir_all(uv.join("wheels-v5")).unwrap();
+        assert!(!paths().contains(&text(&uv)));
+        fs::write(uv.join("CACHEDIR.TAG"), b"tag").unwrap();
+        assert!(paths().contains(&text(&uv)));
 
         let _ = fs::remove_dir_all(&home);
     }

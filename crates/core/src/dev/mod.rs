@@ -2,6 +2,7 @@
 
 mod ai_tools;
 mod caches;
+mod docker;
 mod projects;
 mod sizing;
 mod temp;
@@ -11,18 +12,30 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
+pub use docker::*;
 pub use trash::trash_dev_items;
 pub use types::*;
 
 static DEV_GENERATION: AtomicU64 = AtomicU64::new(0);
 static LATEST_DEV_SCAN: Mutex<Option<DevScanSnapshot>> = Mutex::new(None);
+/// Everything the current or last scan has discovered, by id. Filled as items are found, so
+/// items can be trashed after a scan is stopped. Only these may be moved to the Trash.
+static DISCOVERED: Mutex<BTreeMap<String, DevItem>> = Mutex::new(BTreeMap::new());
+
+fn discovered() -> std::sync::MutexGuard<'static, BTreeMap<String, DevItem>> {
+    DISCOVERED.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+pub(super) fn discovered_item(id: &str) -> Option<DevItem> {
+    discovered().get(id).cloned()
+}
 
 /// Cancel any in-flight developer cleanup scan.
 pub fn stop_developer_scan() {
@@ -53,6 +66,8 @@ pub(super) fn prune_trashed_from_snapshot(outcomes: &[DevTrashOutcome]) {
     if removed_ids.is_empty() && removed_paths.is_empty() {
         return;
     }
+
+    discovered().retain(|id, _| !removed_ids.contains(id.as_str()));
 
     let mut guard = LATEST_DEV_SCAN
         .lock()
@@ -111,10 +126,13 @@ pub(crate) fn scan_developer_with(
     };
 
     let mut items = Vec::new();
+    if store_snapshot {
+        discovered().clear();
+    }
 
     let detectors: [Box<dyn Fn() -> Vec<DevItem>>; 4] = [
-        Box::new(|| temp::detect_temp(env, config)),
-        Box::new(|| projects::detect_projects(env, config)),
+        Box::new(|| temp::detect_temp(env, config, &cancelled)),
+        Box::new(|| projects::detect_projects(env, config, &cancelled)),
         Box::new(|| caches::detect_caches_with(env, cache_overrides)),
         Box::new(|| ai_tools::detect_ai_tools(env, config)),
     ];
@@ -129,6 +147,17 @@ pub(crate) fn scan_developer_with(
         }
         enforce_safety_belt(&mut batch);
         if !batch.is_empty() {
+            if store_snapshot {
+                let mut registry = discovered();
+                // Checked under the lock so a superseded scan cannot add to a newer one.
+                if !cancelled() {
+                    for item in &batch {
+                        registry
+                            .entry(item.id.clone())
+                            .or_insert_with(|| item.clone());
+                    }
+                }
+            }
             emit(DevScanEvent::Discovered {
                 items: batch.clone(),
             });
@@ -172,10 +201,12 @@ pub(crate) fn scan_developer_with(
         let snapshot_items = items
             .into_iter()
             .filter(|item| {
-                item.kind != DevItemKind::TempEntry
-                    || item
-                        .allocated_bytes
-                        .is_some_and(|bytes| bytes >= config.temp_min_bytes)
+                !matches!(
+                    item.kind,
+                    DevItemKind::TempEntry | DevItemKind::ClaudeTempSession { .. }
+                ) || item
+                    .allocated_bytes
+                    .is_some_and(|bytes| bytes >= config.temp_min_bytes)
             })
             .collect();
         let mut guard = LATEST_DEV_SCAN

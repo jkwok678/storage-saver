@@ -4,17 +4,25 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AppContext as _, ElementId, Entity, InputEvent as _, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, TestAppContext, VisualTestContext,
+};
 use storage_saver_core::dev::{
     DevGroup, DevItem, DevItemKind, DevSafety, DevScanConfig, DevScanEvent, DevTrashOutcome,
-    DevTrashRequest, ReclaimableSize,
+    DevTrashRequest, DockerItem, DockerItemKind, DockerRemoveBatchResult, DockerRemoveOutcome,
+    DockerRemoveRequest, DockerSection, DockerSnapshot, DockerState, ReclaimableSize,
 };
 use storage_saver_core::scan::TrashOutcome;
 
 use super::scan::walk;
-use super::view::{CleanupMode, DeveloperView};
+use super::view::{CleanupMode, DeveloperView, Estimate, ROW_PAGE};
+use crate::shell::{Shell, View as Tab};
+use crate::state::AppEvent;
 use crate::test_support::{FakeBackend, open_view};
+use crate::updates::Updates;
+use crate::updates::tests::FakeUpdates;
 
 const MB: u64 = 1024 * 1024;
 const EXISTING_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
@@ -203,7 +211,7 @@ fn auto_scans_streams_sorts_totals_and_filters_small_temp_entries(cx: &mut TestA
     view.update(cx, |view, cx| {
         let scan = view.scan.clone();
         scan.update(cx, |scan, _| {
-            scan.items.clear();
+            scan.clear_items();
             scan.apply(DevScanEvent::Discovered {
                 items: vec![small_temp, medium_temp],
             });
@@ -285,7 +293,7 @@ fn switching_groups_clears_transient_state_and_resets_confirm_and_done(cx: &mut 
         view.mode = CleanupMode::Done {
             moved: 1,
             failed: 0,
-            freed_floor: 4 * MB,
+            freed: Estimate::default(),
         };
         cx.notify();
     });
@@ -600,7 +608,13 @@ fn multi_select_trash_cancel_confirm_and_partial_failure(cx: &mut TestAppContext
         CleanupMode::Done {
             moved: 1,
             failed: 1,
-            freed_floor: 4 * MB,
+            // The backend's own figure is not used.
+            freed: Estimate {
+                bytes: 4 * MB,
+                known: true,
+                up_to: false,
+                unmeasured: 0,
+            },
         }
     );
     assert_eq!(selected_ids(&view, cx), ["review-item"]);
@@ -646,4 +660,768 @@ fn walk_stops_backend_when_event_receiver_is_dropped() {
     drop(received);
     walk(&*backend, &DevScanConfig::default(), events).unwrap();
     assert_eq!(backend.dev_scans.load(Ordering::Relaxed), 0);
+}
+
+#[gpui_kit::test]
+fn docker_stopped_shows_disk_size_and_opens_docker(cx: &mut TestAppContext) {
+    let backend = Arc::new(FakeBackend {
+        docker_snapshot: Some(DockerSnapshot {
+            state: DockerState::Stopped {
+                disk_image_bytes: Some(12 * MB),
+                disk_image_path: Some("/mock/Docker.raw".into()),
+            },
+            scanned_at: 100,
+        }),
+        ..Default::default()
+    });
+
+    let (view, cx) = open(&backend, cx);
+    assert_eq!(backend.docker_inspections.load(Ordering::Relaxed), 1);
+
+    click_group(DevGroup::Docker, cx);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.scan.read(cx).docker_disk_bytes()),
+        Some(12 * MB)
+    );
+
+    click("open-docker", cx);
+    assert_eq!(backend.docker_opens.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.open_docker_error.clone()),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn docker_remote_context_disables_cleanup(cx: &mut TestAppContext) {
+    let backend = Arc::new(FakeBackend {
+        docker_snapshot: Some(DockerSnapshot {
+            state: DockerState::RemoteContext {
+                context: "prod-ssh".into(),
+                host: "ssh://deploy@example.com".into(),
+                disk_image_bytes: None,
+                disk_image_path: None,
+            },
+            scanned_at: 100,
+        }),
+        ..Default::default()
+    });
+
+    let (view, cx) = open(&backend, cx);
+    click_group(DevGroup::Docker, cx);
+
+    view.read_with(cx, |view, cx| {
+        assert!(view.scan.read(cx).docker_items().is_empty());
+        assert!(view.docker_selected.is_empty());
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("open-docker").is_none());
+        assert!(window.try_find("select-safe").is_none());
+        assert!(window.try_find("refresh-docker").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn docker_running_select_safe_and_permanent_remove_flow(cx: &mut TestAppContext) {
+    let items = vec![
+        DockerItem {
+            id: "docker:image:in-use".into(),
+            section: DockerSection::Images,
+            kind: DockerItemKind::Image {
+                id: "in-use".into(),
+            },
+            title: "postgres:16".into(),
+            subtitle: "Used by 1 container".into(),
+            explanation: "In use.".into(),
+            reference: Some("postgres:16".into()),
+            safety: DevSafety::InUse,
+            allocated_bytes: Some(400 * MB),
+            reclaimable_bytes: Some(0),
+        },
+        DockerItem {
+            id: "docker:image:unused".into(),
+            section: DockerSection::Images,
+            kind: DockerItemKind::Image {
+                id: "unused".into(),
+            },
+            title: "node:20".into(),
+            subtitle: "Not used".into(),
+            explanation: "Unused image.".into(),
+            reference: Some("node:20".into()),
+            safety: DevSafety::Safe,
+            allocated_bytes: Some(250 * MB),
+            reclaimable_bytes: Some(200 * MB),
+        },
+        DockerItem {
+            id: "docker:untagged-images".into(),
+            section: DockerSection::Images,
+            kind: DockerItemKind::UntaggedImages {
+                ids: vec!["d1".into(), "d2".into()],
+            },
+            title: "2 untagged images".into(),
+            subtitle: "Dangling layers".into(),
+            explanation: "Untagged layers.".into(),
+            reference: Some("<none>:<none>".into()),
+            safety: DevSafety::Safe,
+            allocated_bytes: Some(150 * MB),
+            reclaimable_bytes: Some(150 * MB),
+        },
+        DockerItem {
+            id: "docker:build-cache".into(),
+            section: DockerSection::BuildCache,
+            kind: DockerItemKind::BuildCache,
+            title: "Unused build cache".into(),
+            subtitle: "5 unused cache entries".into(),
+            explanation: "Cached layers.".into(),
+            reference: None,
+            safety: DevSafety::Safe,
+            allocated_bytes: Some(100 * MB),
+            reclaimable_bytes: Some(100 * MB),
+        },
+        DockerItem {
+            id: "docker:container:stopped".into(),
+            section: DockerSection::Containers,
+            kind: DockerItemKind::Container {
+                id: "stopped".into(),
+            },
+            title: "old-worker".into(),
+            subtitle: "Exited".into(),
+            explanation: "Stopped container.".into(),
+            reference: Some("stopped".into()),
+            safety: DevSafety::Review,
+            allocated_bytes: Some(20 * MB),
+            reclaimable_bytes: Some(20 * MB),
+        },
+        DockerItem {
+            id: "docker:volume:pgdata".into(),
+            section: DockerSection::Volumes,
+            kind: DockerItemKind::Volume {
+                name: "pgdata".into(),
+            },
+            title: "pgdata".into(),
+            subtitle: "Persistent volume".into(),
+            explanation: "Contains data.".into(),
+            reference: Some("pgdata".into()),
+            safety: DevSafety::Keep,
+            allocated_bytes: Some(500 * MB),
+            reclaimable_bytes: None,
+        },
+    ];
+
+    let backend = Arc::new(FakeBackend {
+        docker_snapshot: Some(DockerSnapshot {
+            state: DockerState::Running {
+                disk_image_bytes: Some(1500 * MB),
+                disk_image_path: Some("/mock/Docker.raw".into()),
+                items,
+            },
+            scanned_at: 100,
+        }),
+        ..Default::default()
+    });
+
+    let (view, cx) = open(&backend, cx);
+    click_group(DevGroup::Docker, cx);
+
+    // "Select safe items" picks only Safe items (never Review, InUse, or Keep).
+    click("select-safe", cx);
+    let mut selected: Vec<String> =
+        view.read_with(cx, |view, _| view.docker_selected.iter().cloned().collect());
+    selected.sort();
+    assert_eq!(
+        selected,
+        [
+            "docker:build-cache",
+            "docker:image:unused",
+            "docker:untagged-images",
+        ]
+    );
+    // Filesystem selection remains untouched.
+    assert!(selected_ids(&view, cx).is_empty());
+
+    // Clicking checkboxes on InUse (0) and Keep (5) does not select them.
+    click(("docker-select", 0usize), cx);
+    click(("docker-select", 5usize), cx);
+    let mut selected: Vec<String> =
+        view.read_with(cx, |view, _| view.docker_selected.iter().cloned().collect());
+    selected.sort();
+    assert_eq!(
+        selected,
+        [
+            "docker:build-cache",
+            "docker:image:unused",
+            "docker:untagged-images",
+        ]
+    );
+
+    // Configure partial failure with disk-image delta.
+    *backend.docker_remove_result.lock().unwrap() = Some(DockerRemoveBatchResult {
+        outcomes: vec![
+            DockerRemoveOutcome {
+                id: "docker:image:unused".into(),
+                result: Ok(()),
+            },
+            DockerRemoveOutcome {
+                id: "docker:untagged-images".into(),
+                result: Err("Image is referenced".into()),
+            },
+            DockerRemoveOutcome {
+                id: "docker:build-cache".into(),
+                result: Ok(()),
+            },
+        ],
+        disk_image_before: Some(1500 * MB),
+        disk_image_after: Some(1150 * MB),
+    });
+
+    click("ask-trash", cx);
+    assert_eq!(mode(&view, cx), CleanupMode::Confirm);
+    click("confirm-trash", cx);
+
+    let requests = backend.docker_remove_requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0],
+        vec![
+            DockerRemoveRequest {
+                id: "docker:image:unused".into(),
+                kind: DockerItemKind::Image {
+                    id: "unused".into()
+                },
+            },
+            DockerRemoveRequest {
+                id: "docker:untagged-images".into(),
+                kind: DockerItemKind::UntaggedImages {
+                    ids: vec!["d1".into(), "d2".into()],
+                },
+            },
+            DockerRemoveRequest {
+                id: "docker:build-cache".into(),
+                kind: DockerItemKind::BuildCache,
+            },
+        ]
+    );
+    drop(requests);
+
+    assert_eq!(
+        mode(&view, cx),
+        CleanupMode::DockerDone {
+            removed: 2,
+            failed: 1,
+            disk_before: Some(1500 * MB),
+            disk_after: Some(1150 * MB),
+        }
+    );
+    view.read_with(cx, |view, cx| {
+        let scan = view.scan.read(cx);
+        assert!(scan.docker_is_removed("docker:image:unused"));
+        assert!(scan.docker_is_removed("docker:build-cache"));
+        assert!(!scan.docker_is_removed("docker:untagged-images"));
+        assert_eq!(
+            scan.docker_remove_error("docker:untagged-images"),
+            Some("Image is referenced")
+        );
+        assert_eq!(scan.docker_disk_bytes(), Some(1150 * MB));
+    });
+}
+
+const DAY: u64 = 86_400;
+
+fn temp(id: &str, safety: DevSafety, bytes: u64, reclaimable: ReclaimableSize) -> DevItem {
+    sized(
+        item(
+            id,
+            DevGroup::TempFiles,
+            DevItemKind::TempEntry,
+            safety,
+            Some(&format!("/tmp/{id}")),
+        ),
+        bytes,
+        reclaimable,
+    )
+}
+
+fn scanning_to(items: Vec<DevItem>) -> Arc<FakeBackend> {
+    Arc::new(FakeBackend {
+        dev_events: vec![DevScanEvent::Discovered { items }, DevScanEvent::Done],
+        ..Default::default()
+    })
+}
+
+fn shows(label: &str, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        !window.find_all_by_label(label).is_empty()
+    })
+}
+
+fn on_screen(id: impl Into<ElementId>, cx: &mut VisualTestContext) -> bool {
+    let id = id.into();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+}
+
+/// Only the second click of a double click, as when the first one opened the prompt under it.
+fn second_click(id: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let position = window.find(id).bounds().center();
+        window.dispatch_event(
+            MouseMoveEvent {
+                position,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            MouseDownEvent {
+                position,
+                click_count: 2,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                position,
+                click_count: 2,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+}
+
+/// Starts a scan that finds `items` and is stopped before it ends.
+fn stop_part_way(view: &View, items: Vec<DevItem>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.start(cx);
+        view.scan.update(cx, |scan, cx| {
+            scan.apply(DevScanEvent::Discovered { items });
+            scan.stop(cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[test]
+fn estimates_never_call_a_maximum_a_minimum() {
+    let at_least = Estimate {
+        bytes: 4 * MB,
+        known: true,
+        ..Default::default()
+    };
+    let size = crate::format::format_bytes(4 * MB);
+    assert_eq!(at_least.summary(false), format!("Frees at least {size}"));
+    assert_eq!(
+        at_least.after_move("Trash"),
+        format!("Empty the Trash to free at least {size}.")
+    );
+    let mixed = Estimate {
+        up_to: true,
+        unmeasured: 2,
+        ..at_least
+    };
+    assert_eq!(
+        mixed.summary(true),
+        format!("Frees up to {size} · still measuring 2")
+    );
+    assert_eq!(
+        mixed.after_move("Trash"),
+        format!("Empty the Trash to free up to {size}. Size unknown for 2.")
+    );
+    let nothing = Estimate {
+        unmeasured: 1,
+        ..Default::default()
+    };
+    assert_eq!(nothing.summary(true), "Still measuring 1");
+    assert_eq!(nothing.summary(false), "Size unknown for 1");
+}
+
+#[gpui_kit::test]
+fn a_maximum_makes_the_footer_confirm_and_done_say_up_to(cx: &mut TestAppContext) {
+    let backend = scanning_to(vec![
+        temp(
+            "floor",
+            DevSafety::Safe,
+            6 * MB,
+            ReclaimableSize::AtLeast(4 * MB),
+        ),
+        temp(
+            "ceiling",
+            DevSafety::Safe,
+            5 * MB,
+            ReclaimableSize::UpTo(3 * MB),
+        ),
+    ]);
+    let (view, cx) = open(&backend, cx);
+    let at_least = format!("Frees at least {}", crate::format::format_bytes(4 * MB));
+    let up_to = format!("Frees up to {}", crate::format::format_bytes(7 * MB));
+
+    click(("select", 0usize), cx);
+    assert!(shows(&at_least, cx));
+    click(("select", 1usize), cx);
+    assert!(shows(&up_to, cx));
+    click("ask-trash", cx);
+    assert!(shows(&up_to, cx));
+    click("confirm-trash", cx);
+    assert!(matches!(
+        mode(&view, cx),
+        CleanupMode::Done { moved: 2, freed, .. } if freed.up_to && freed.bytes == 7 * MB
+    ));
+}
+
+#[gpui_kit::test]
+fn a_stopped_scan_says_so_and_its_unsized_items_can_still_be_cleaned(cx: &mut TestAppContext) {
+    let backend = scanning_to(vec![]);
+    let (view, cx) = open(&backend, cx);
+    let unsized_item = measuring(item(
+        "unsized",
+        DevGroup::TempFiles,
+        DevItemKind::TempEntry,
+        DevSafety::Safe,
+        Some("/tmp/unsized"),
+    ));
+    stop_part_way(&view, vec![unsized_item], cx);
+
+    assert!(shows("Scan stopped · showing what was found", cx));
+    click(("select", 0usize), cx);
+    assert!(shows("Size unknown for 1", cx));
+    click("ask-trash", cx);
+    click("confirm-trash", cx);
+    assert!(matches!(
+        mode(&view, cx),
+        CleanupMode::Done { moved: 1, freed, .. } if !freed.known && freed.unmeasured == 1
+    ));
+
+    let scans = backend.dev_scans.load(Ordering::Relaxed);
+    click("scan-action", cx);
+    assert_eq!(backend.dev_scans.load(Ordering::Relaxed), scans + 1);
+    assert!(!shows("Scan stopped · showing what was found", cx));
+}
+
+#[gpui_kit::test]
+fn small_claude_sessions_leave_the_list_and_the_selection(cx: &mut TestAppContext) {
+    let session = |id: &str| {
+        measuring(item(
+            id,
+            DevGroup::TempFiles,
+            DevItemKind::ClaudeTempSession {
+                session_id: id.into(),
+            },
+            DevSafety::Review,
+            Some(&format!("/tmp/{id}")),
+        ))
+    };
+    let backend = scanning_to(vec![session("empty"), session("full"), session("other")]);
+    let (view, cx) = open(&backend, cx);
+    click(("select", 0usize), cx);
+    assert_eq!(selected_ids(&view, cx), ["empty"]);
+    click("ask-trash", cx);
+    assert_eq!(mode(&view, cx), CleanupMode::Confirm);
+
+    view.update(cx, |view, cx| {
+        view.scan.update(cx, |scan, cx| {
+            for (id, bytes) in [("empty", 0), ("full", 3 * MB), ("other", 2 * MB)] {
+                scan.apply(DevScanEvent::Sized {
+                    id: id.into(),
+                    allocated_bytes: bytes,
+                    reclaimable: ReclaimableSize::AtLeast(bytes),
+                });
+            }
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(selected_ids(&view, cx).is_empty());
+    assert_eq!(mode(&view, cx), CleanupMode::Idle);
+    assert_eq!(group_ids(&view, DevGroup::TempFiles, cx), ["full", "other"]);
+    view.read_with(cx, |view, cx| {
+        let scan = view.scan.read(cx);
+        assert!(scan.item_by_id("empty").is_none());
+        assert_eq!(scan.item_by_id("other").unwrap().id, "other");
+    });
+}
+
+#[gpui_kit::test]
+fn a_long_list_is_shown_a_page_at_a_time(cx: &mut TestAppContext) {
+    let items = (0..ROW_PAGE + 50)
+        .map(|index| {
+            let bytes = (1000 - index as u64) * MB;
+            temp(
+                &format!("item-{index}"),
+                DevSafety::Safe,
+                bytes,
+                ReclaimableSize::AtLeast(bytes),
+            )
+        })
+        .collect();
+    let backend = scanning_to(items);
+    let (view, cx) = open(&backend, cx);
+    assert!(on_screen(("select", ROW_PAGE - 1), cx));
+    assert!(!on_screen(("select", ROW_PAGE), cx));
+
+    let select_safe = |view: &View, cx: &mut VisualTestContext| {
+        click("select-safe", cx);
+        selected_ids(view, cx).len()
+    };
+    assert_eq!(select_safe(&view, cx), ROW_PAGE);
+
+    view.update(cx, |view, cx| view.show_more(cx));
+    cx.run_until_parked();
+    assert!(on_screen(("select", ROW_PAGE + 49), cx));
+    assert_eq!(select_safe(&view, cx), ROW_PAGE + 50);
+}
+
+#[gpui_kit::test]
+fn filters_limit_the_rows_and_drop_hidden_selections(cx: &mut TestAppContext) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let aged = |id: &str, safety, bytes, days: Option<u64>| {
+        let mut dev = temp(id, safety, bytes, ReclaimableSize::AtLeast(bytes));
+        dev.modified = days.map(|days| now - days * DAY);
+        dev
+    };
+    let backend = scanning_to(vec![
+        aged("new", DevSafety::Safe, 9 * MB, Some(1)),
+        aged("week", DevSafety::Review, 8 * MB, Some(10)),
+        aged("month", DevSafety::Safe, 7 * MB, Some(40)),
+        aged("unknown", DevSafety::Safe, 6 * MB, None),
+    ]);
+    let (view, cx) = open(&backend, cx);
+    for row in 0..4usize {
+        click(("select", row), cx);
+    }
+    assert_eq!(selected_ids(&view, cx).len(), 4);
+
+    click("age-week", cx);
+    assert_eq!(selected_ids(&view, cx), ["month", "week"]);
+    assert!(on_screen(("select", 1usize), cx));
+    assert!(!on_screen(("select", 2usize), cx));
+
+    click("filter-safe", cx);
+    assert_eq!(selected_ids(&view, cx), ["month"]);
+
+    click("age-month", cx);
+    click("filter-review", cx);
+    assert!(selected_ids(&view, cx).is_empty());
+    assert!(shows("Review", cx));
+    assert!(!on_screen(("select", 0usize), cx));
+
+    click("filter-safe", cx);
+    click("select-safe", cx);
+    assert_eq!(selected_ids(&view, cx), ["month"]);
+
+    click("age-any", cx);
+    click("select-safe", cx);
+    assert_eq!(selected_ids(&view, cx), ["month", "new", "unknown"]);
+}
+
+#[gpui_kit::test]
+fn project_folders_are_added_and_removed_with_a_rescan(cx: &mut TestAppContext) {
+    let backend = scanning_to(vec![]);
+    let (_view, cx) = open(&backend, cx);
+    assert!(!on_screen("add-folder", cx));
+    click_group(DevGroup::Projects, cx);
+
+    click("add-folder", cx);
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        Some(vec!["/Users/me/work".into()])
+    });
+    cx.run_until_parked();
+    assert!(shows("/Users/me/work", cx));
+    assert_eq!(
+        backend.dev_roots.lock().unwrap().last().unwrap(),
+        &[std::path::PathBuf::from("/Users/me/work")]
+    );
+
+    let scans = backend.dev_scans.load(Ordering::Relaxed);
+    click("add-folder", cx);
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert_eq!(backend.dev_scans.load(Ordering::Relaxed), scans);
+
+    click(("remove-root", 0usize), cx);
+    assert!(!shows("/Users/me/work", cx));
+    assert_eq!(backend.dev_scans.load(Ordering::Relaxed), scans + 1);
+    assert!(backend.dev_roots.lock().unwrap().last().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn every_failed_row_shows_its_reason_without_being_opened(cx: &mut TestAppContext) {
+    let backend = scanning_to(vec![
+        temp(
+            "one",
+            DevSafety::Safe,
+            3 * MB,
+            ReclaimableSize::AtLeast(3 * MB),
+        ),
+        temp(
+            "two",
+            DevSafety::Safe,
+            2 * MB,
+            ReclaimableSize::AtLeast(2 * MB),
+        ),
+    ]);
+    let failure = |id: &str, reason: &str| DevTrashOutcome {
+        id: id.into(),
+        path: format!("/tmp/{id}"),
+        result: Err(reason.into()),
+    };
+    *backend.dev_trash_outcomes.lock().unwrap() = Some(vec![
+        failure("one", "Permission denied"),
+        failure("two", "This temporary item changed just now."),
+    ]);
+    let (view, cx) = open(&backend, cx);
+    click("select-safe", cx);
+    click("ask-trash", cx);
+    click("confirm-trash", cx);
+
+    assert!(on_screen(("row-error", 0usize), cx));
+    assert!(on_screen(("row-error", 1usize), cx));
+    assert!(shows("Permission denied", cx));
+    assert!(shows("This temporary item changed just now.", cx));
+    view.read_with(cx, |view, _| assert_eq!(view.expanded, None));
+}
+
+fn docker_backend(count: usize) -> Arc<FakeBackend> {
+    let items = (0..count)
+        .map(|index| DockerItem {
+            id: format!("docker:image:{index}"),
+            section: DockerSection::Images,
+            kind: DockerItemKind::Image {
+                id: index.to_string(),
+            },
+            title: format!("image:{index}"),
+            subtitle: "Not used".into(),
+            explanation: "Unused image.".into(),
+            reference: None,
+            safety: DevSafety::Safe,
+            allocated_bytes: Some(MB),
+            reclaimable_bytes: Some(MB),
+        })
+        .collect();
+    Arc::new(FakeBackend {
+        docker_snapshot: Some(DockerSnapshot {
+            state: DockerState::Running {
+                disk_image_bytes: None,
+                disk_image_path: None,
+                items,
+            },
+            scanned_at: 1,
+        }),
+        ..Default::default()
+    })
+}
+
+#[gpui_kit::test]
+fn docker_confirm_names_everything_and_a_double_click_does_not_remove(cx: &mut TestAppContext) {
+    let backend = docker_backend(6);
+    let (view, cx) = open(&backend, cx);
+    click_group(DevGroup::Docker, cx);
+    click("select-safe", cx);
+    click("ask-trash", cx);
+
+    for index in 0..6usize {
+        assert!(on_screen(("confirm-name", index), cx));
+        assert!(shows(&format!("image:{index}"), cx));
+    }
+    assert!(backend.docker_remove_requests.lock().unwrap().is_empty());
+    second_click("confirm-trash", cx);
+    assert_eq!(mode(&view, cx), CleanupMode::Confirm);
+    assert!(backend.docker_remove_requests.lock().unwrap().is_empty());
+
+    click("confirm-trash", cx);
+    assert_eq!(backend.docker_remove_requests.lock().unwrap().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_double_click_does_not_move_anything_to_the_trash(cx: &mut TestAppContext) {
+    let backend = scanning_to(vec![temp(
+        "one",
+        DevSafety::Safe,
+        3 * MB,
+        ReclaimableSize::AtLeast(3 * MB),
+    )]);
+    let (view, cx) = open(&backend, cx);
+    click(("select", 0usize), cx);
+    click("ask-trash", cx);
+    second_click("confirm-trash", cx);
+    assert_eq!(mode(&view, cx), CleanupMode::Confirm);
+    assert!(backend.dev_trash_requests.lock().unwrap().is_empty());
+}
+
+/// Confirms a removal in `group`, then leaves the tab before any of it has run.
+fn leave_during_removal(
+    backend: Arc<FakeBackend>,
+    group: DevGroup,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let mut app = None;
+    let (shell, cx) = open_view(backend, "/", cx, |state, window, cx| {
+        app = Some(state.clone());
+        let updates =
+            cx.new(|cx| Updates::new(Arc::new(FakeUpdates::default()), state.clone(), cx));
+        Shell::new(state, updates, window, cx)
+    });
+    let state = app.unwrap();
+    let trashed = Rc::new(RefCell::new(Vec::new()));
+    let record = trashed.clone();
+    let _subscription = cx.update(|_, cx| {
+        cx.subscribe(&state, move |_, event, _| {
+            if let AppEvent::Trashed(path) = event {
+                record.borrow_mut().push(path.clone());
+            }
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.show(Tab::Developer, window, cx)
+    });
+    cx.run_until_parked();
+    if group != DevGroup::TempFiles {
+        click_group(group, cx);
+    }
+    click("select-safe", cx);
+    click("ask-trash", cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("confirm-trash", cx);
+    });
+    shell.update_in(cx, |shell, window, cx| shell.show(Tab::Browse, window, cx));
+    cx.run_until_parked();
+    // Nothing is left holding off an update.
+    assert!(state.update(cx, |state, _| state.begin_install()));
+    trashed.take()
+}
+
+#[gpui_kit::test]
+fn leaving_the_tab_does_not_cancel_or_forget_a_move_to_the_trash(cx: &mut TestAppContext) {
+    let backend = scanning_to(vec![temp(
+        "one",
+        DevSafety::Safe,
+        3 * MB,
+        ReclaimableSize::AtLeast(3 * MB),
+    )]);
+    let trashed = leave_during_removal(backend.clone(), DevGroup::TempFiles, cx);
+    assert_eq!(backend.dev_trash_requests.lock().unwrap().len(), 1);
+    assert_eq!(trashed, ["/tmp/one"]);
+}
+
+#[gpui_kit::test]
+fn leaving_the_tab_does_not_cancel_a_docker_removal(cx: &mut TestAppContext) {
+    let backend = docker_backend(1);
+    leave_during_removal(backend.clone(), DevGroup::Docker, cx);
+    assert_eq!(backend.docker_remove_requests.lock().unwrap().len(), 1);
 }

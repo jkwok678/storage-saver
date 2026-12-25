@@ -5,7 +5,9 @@ use std::fs::{self, Metadata};
 use std::path::{Component, Path};
 use std::time::UNIX_EPOCH;
 
-use super::types::{DevEnv, DevItemKind, DevTrashOutcome, DevTrashRequest};
+use super::projects::artifact_proof_holds;
+use super::temp::{inspect_tree, is_safe_temp_cache};
+use super::types::{DevEnv, DevItem, DevItemKind, DevSafety, DevTrashOutcome, DevTrashRequest};
 use crate::scan::TrashOutcome;
 
 const CLAUDE_RECENT_SECS: u64 = 86_400;
@@ -13,48 +15,37 @@ const TEMP_RECENT_SECS: u64 = 600;
 
 /// Revalidate each requested item right before moving it to the Trash, continuing past errors.
 pub fn trash_dev_items(requests: &[DevTrashRequest]) -> Vec<DevTrashOutcome> {
-    let outcomes = trash_dev_items_with(requests, &DevEnv::current(), |path| {
-        crate::scan::move_to_trash(&path.to_string_lossy())
-    });
+    let outcomes = trash_dev_items_with(
+        requests,
+        &DevEnv::current(),
+        &super::discovered_item,
+        |path| crate::scan::move_to_trash(&path.to_string_lossy()),
+    );
     super::prune_trashed_from_snapshot(&outcomes);
     outcomes
 }
 
+/// `discovered` looks up, by id, what the scan found.
 pub(crate) fn trash_dev_items_with(
     requests: &[DevTrashRequest],
     env: &DevEnv,
+    discovered: &dyn Fn(&str) -> Option<DevItem>,
     mut move_fn: impl FnMut(&Path) -> Result<TrashOutcome, String>,
 ) -> Vec<DevTrashOutcome> {
-    let needs_claude_sessions = requests
+    requests
         .iter()
-        .any(|req| matches!(req.kind, DevItemKind::ClaudeTempSession { .. }));
-    let default_claude_dir = env.home.as_ref().map(|h| h.join(".claude"));
-    let claude_config_dir = env
-        .claude_config_dir
-        .as_deref()
-        .or(default_claude_dir.as_deref());
-    let active_sessions = if needs_claude_sessions {
-        active_claude_sessions(claude_config_dir)
-    } else {
-        HashSet::new()
-    };
-
-    let mut outcomes = Vec::with_capacity(requests.len());
-    for request in requests {
-        let result = validate_and_move(request, env, &active_sessions, &mut move_fn);
-        outcomes.push(DevTrashOutcome {
+        .map(|request| DevTrashOutcome {
             id: request.id.clone(),
             path: request.path.clone(),
-            result,
-        });
-    }
-    outcomes
+            result: validate_and_move(request, env, discovered, &mut move_fn),
+        })
+        .collect()
 }
 
 fn validate_and_move(
     request: &DevTrashRequest,
     env: &DevEnv,
-    active_sessions: &HashSet<String>,
+    discovered: &dyn Fn(&str) -> Option<DevItem>,
     move_fn: &mut impl FnMut(&Path) -> Result<TrashOutcome, String>,
 ) -> Result<TrashOutcome, String> {
     let path = Path::new(&request.path);
@@ -76,39 +67,97 @@ fn validate_and_move(
     {
         return Err("Refusing to move protected path.".into());
     }
-
-    match &request.kind {
-        DevItemKind::ClaudeTempSession { session_id } => {
-            if active_sessions.contains(session_id) {
-                return Err("This Claude session is currently active or changed recently.".into());
-            }
-            if is_recent(&meta, env.now_secs, CLAUDE_RECENT_SECS) {
-                return Err("This Claude session is currently active or changed recently.".into());
-            }
-            if let Ok(scratch_meta) = fs::symlink_metadata(path.join("scratchpad"))
-                && is_recent(&scratch_meta, env.now_secs, CLAUDE_RECENT_SECS)
-            {
-                return Err("This Claude session is currently active or changed recently.".into());
-            }
-        }
-        DevItemKind::TempEntry => {
-            if is_recent(&meta, env.now_secs, TEMP_RECENT_SECS) {
-                return Err("This temporary item changed just now and may still be in use.".into());
-            }
-        }
-        DevItemKind::ProjectArtifact
-        | DevItemKind::PackageCache
-        | DevItemKind::AiToolCache
-        | DevItemKind::AiToolHistory
-        | DevItemKind::AiToolKeep
-        | DevItemKind::GitWorktree => {}
+    if matches!(
+        request.kind,
+        DevItemKind::AiToolKeep | DevItemKind::GitWorktree
+    ) {
+        return Err("Storage Saver never moves this kind of item.".into());
     }
+    let item = discovered(&request.id)
+        .filter(|item| {
+            item.safety.selectable()
+                && item.kind == request.kind
+                && item.path.as_deref() == Some(request.path.as_str())
+        })
+        .ok_or("This item is not a selectable result of the last scan. Scan again.")?;
 
+    check_still_safe(&item, path, &meta, env)?;
     move_fn(path)
 }
 
-fn is_recent(meta: &Metadata, now_secs: u64, window_secs: u64) -> bool {
-    modified_secs(meta).is_some_and(|mtime| now_secs.saturating_sub(mtime) < window_secs)
+/// Re-run the safety check for the item's kind against what is on disk now.
+fn check_still_safe(
+    item: &DevItem,
+    path: &Path,
+    meta: &Metadata,
+    env: &DevEnv,
+) -> Result<(), String> {
+    let age_under = |mtime: Option<u64>, window: u64| {
+        mtime.is_none_or(|mtime| env.now_secs.saturating_sub(mtime) < window)
+    };
+    let newest_mtime = || {
+        if meta.file_type().is_dir() {
+            inspect_tree(path, false, &|| false).newest_mtime
+        } else {
+            modified_secs(meta)
+        }
+    };
+
+    match &item.kind {
+        DevItemKind::ClaudeTempSession { session_id } => {
+            const IN_USE: &str = "This Claude session is currently active or changed recently.";
+            let default_claude_dir = env.home.as_ref().map(|h| h.join(".claude"));
+            let claude_config_dir = env
+                .claude_config_dir
+                .as_deref()
+                .or(default_claude_dir.as_deref());
+            if active_claude_sessions(claude_config_dir).contains(session_id) {
+                return Err(IN_USE.into());
+            }
+            let inspection = inspect_tree(path, true, &|| false);
+            if age_under(inspection.newest_mtime, CLAUDE_RECENT_SECS) {
+                return Err(IN_USE.into());
+            }
+            if item.safety == DevSafety::Safe && !inspection.is_plain_scratch() {
+                return Err(
+                    "This session now holds Git data or cannot be fully inspected. Scan again."
+                        .into(),
+                );
+            }
+        }
+        DevItemKind::TempEntry => {
+            if age_under(newest_mtime(), TEMP_RECENT_SECS) {
+                return Err("This temporary item changed just now and may still be in use.".into());
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if item.safety == DevSafety::Safe && !is_safe_temp_cache(path, name) {
+                return Err("This folder no longer looks like a cache. Scan again.".into());
+            }
+        }
+        DevItemKind::ProjectArtifact => {
+            if !artifact_proof_holds(path) {
+                return Err(
+                    "The project files that identified this as build output are gone.".into(),
+                );
+            }
+        }
+        DevItemKind::AiToolHistory => {
+            let newest = newest_mtime();
+            // A folder's scan-time date is its own, so only a file can be compared with it.
+            let changed_since_scan = meta.file_type().is_file()
+                && item
+                    .modified
+                    .is_some_and(|seen| newest.is_some_and(|now| now > seen));
+            if changed_since_scan || age_under(newest, CLAUDE_RECENT_SECS) {
+                return Err("This history changed recently and may still be in use.".into());
+            }
+        }
+        DevItemKind::PackageCache | DevItemKind::AiToolCache => {}
+        DevItemKind::AiToolKeep | DevItemKind::GitWorktree => {
+            return Err("Storage Saver never moves this kind of item.".into());
+        }
+    }
+    Ok(())
 }
 
 fn modified_secs(meta: &Metadata) -> Option<u64> {
@@ -194,6 +243,7 @@ fn pid_is_alive(_pid: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dev::{DevGroup, ReclaimableSize};
     use std::path::PathBuf;
 
     fn test_env(claude_config_dir: Option<PathBuf>, now_secs: u64) -> DevEnv {
@@ -222,14 +272,37 @@ mod tests {
         })
     }
 
+    /// A registry that vouches for every request, so later checks are what get exercised.
+    fn found(requests: &[DevTrashRequest]) -> impl Fn(&str) -> Option<DevItem> {
+        let requests = requests.to_vec();
+        move |id| {
+            let request = requests.iter().find(|r| r.id == id)?;
+            Some(DevItem {
+                id: request.id.clone(),
+                group: DevGroup::TempFiles,
+                kind: request.kind.clone(),
+                title: String::new(),
+                subtitle: String::new(),
+                explanation: String::new(),
+                path: Some(request.path.clone()),
+                safety: DevSafety::Review,
+                command: None,
+                allocated_bytes: None,
+                reclaimable: ReclaimableSize::Measuring,
+                modified: None,
+            })
+        }
+    }
+
     #[test]
     fn refuses_relative_parent_missing_and_symlink() {
         let dir =
             std::env::temp_dir().join(format!("storage-saver-trash-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let real = dir.join("real");
+        let real = dir.join("node_modules");
         fs::create_dir_all(&real).unwrap();
+        fs::write(dir.join("package.json"), "{}").unwrap();
 
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut reqs = vec![
@@ -240,7 +313,12 @@ mod tests {
             },
             DevTrashRequest {
                 id: "dotdot".into(),
-                path: format!("{}/../real", dir.display()),
+                path: dir
+                    .join("node_modules")
+                    .join("..")
+                    .join("node_modules")
+                    .to_string_lossy()
+                    .into_owned(),
                 kind: DevItemKind::ProjectArtifact,
             },
             DevTrashRequest {
@@ -269,7 +347,8 @@ mod tests {
             );
         }
 
-        let outcomes = trash_dev_items_with(&reqs, &test_env(None, u64::MAX), fake_ok);
+        let outcomes =
+            trash_dev_items_with(&reqs, &test_env(None, u64::MAX), &found(&reqs), fake_ok);
         for outcome in &outcomes {
             if outcome.id == "ok" {
                 assert!(outcome.result.is_ok(), "expected ok item to succeed");
@@ -340,7 +419,8 @@ mod tests {
             },
         ];
 
-        let outcomes = trash_dev_items_with(&reqs, &test_env(Some(config), now), fake_ok);
+        let outcomes =
+            trash_dev_items_with(&reqs, &test_env(Some(config), now), &found(&reqs), fake_ok);
         assert!(outcomes[0].result.is_err());
         assert!(outcomes[1].result.is_err());
 
@@ -350,8 +430,12 @@ mod tests {
             path: temp_file.to_string_lossy().into_owned(),
             kind: DevItemKind::TempEntry,
         }];
-        let stale_outcomes =
-            trash_dev_items_with(&stale_reqs, &test_env(None, now + 3600), fake_ok);
+        let stale_outcomes = trash_dev_items_with(
+            &stale_reqs,
+            &test_env(None, now + 3600),
+            &found(&stale_reqs),
+            fake_ok,
+        );
         assert!(stale_outcomes[0].result.is_ok());
 
         let _ = fs::remove_dir_all(&dir);

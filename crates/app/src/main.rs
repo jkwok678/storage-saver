@@ -5,6 +5,7 @@ mod ai;
 mod backend;
 mod browse;
 mod crumbs;
+mod developer;
 mod diskmap;
 mod folder_scan;
 mod format;

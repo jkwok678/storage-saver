@@ -1,6 +1,9 @@
 //! Everything the UI asks of the core. Tests answer with a fake.
 
 use storage_saver_core::ai::{self, AiModel, AiProviderStatus, AiQuery, AiQueryEvent};
+use storage_saver_core::dev::{
+    self, DevScanConfig, DevScanEvent, DevTrashOutcome, DevTrashRequest,
+};
 use storage_saver_core::scan::{self, DiskSummary, LargestEvent, ScanEvent, TrashOutcome};
 
 /// Every call except the `stop_` ones blocks, so run them on the background executor.
@@ -28,6 +31,17 @@ pub trait Backend: Send + Sync {
     ) -> Result<(), String>;
 
     fn stop_largest_scan(&self);
+
+    /// `on_event` returning false ends the reports, but not the walk: call `stop_developer_scan`.
+    fn scan_developer(
+        &self,
+        config: &DevScanConfig,
+        on_event: &(dyn Fn(DevScanEvent) -> bool + Sync),
+    ) -> Result<(), String>;
+
+    fn stop_developer_scan(&self);
+
+    fn trash_dev_items(&self, requests: &[DevTrashRequest]) -> Vec<DevTrashOutcome>;
 
     fn move_to_trash(&self, path: &str) -> Result<TrashOutcome, String>;
 
@@ -75,6 +89,22 @@ impl Backend for CoreBackend {
 
     fn stop_largest_scan(&self) {
         scan::stop_largest_scan();
+    }
+
+    fn scan_developer(
+        &self,
+        config: &DevScanConfig,
+        on_event: &(dyn Fn(DevScanEvent) -> bool + Sync),
+    ) -> Result<(), String> {
+        dev::scan_developer(config, on_event)
+    }
+
+    fn stop_developer_scan(&self) {
+        dev::stop_developer_scan();
+    }
+
+    fn trash_dev_items(&self, requests: &[DevTrashRequest]) -> Vec<DevTrashOutcome> {
+        dev::trash_dev_items(requests)
     }
 
     fn move_to_trash(&self, path: &str) -> Result<TrashOutcome, String> {

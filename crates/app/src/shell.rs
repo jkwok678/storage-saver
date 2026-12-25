@@ -11,6 +11,7 @@ use gpui_kit::{
 use crate::OpenSettings;
 use crate::ai::{AiAdvisorPanel, AiPanelEvent, AiProviders, style};
 use crate::browse::BrowseView;
+use crate::developer::DeveloperView;
 use crate::diskmap::DiskMapView;
 use crate::format::format_bytes;
 use crate::icons::AppIcon;
@@ -26,13 +27,15 @@ pub enum View {
     Browse,
     DiskMap,
     LargestFiles,
+    Developer,
     Settings,
 }
 
-const TABS: [(View, &str); 3] = [
+const TABS: [(View, &str); 4] = [
     (View::Browse, "Browse"),
     (View::DiskMap, "Disk Map"),
     (View::LargestFiles, "Largest Files"),
+    (View::Developer, "Developer"),
 ];
 
 /// Built when its tab is opened and dropped when it is left, which stops its scan.
@@ -40,6 +43,7 @@ enum Content {
     Browse(Entity<BrowseView>),
     DiskMap(Entity<DiskMapView>),
     LargestFiles(Entity<LargestFilesView>),
+    Developer(Entity<DeveloperView>),
     Settings(Entity<SettingsView>),
 }
 
@@ -49,6 +53,7 @@ impl Content {
             Self::Browse(view) => view.clone().into_any_element(),
             Self::DiskMap(view) => view.clone().into_any_element(),
             Self::LargestFiles(view) => view.clone().into_any_element(),
+            Self::Developer(view) => view.clone().into_any_element(),
             Self::Settings(view) => view.clone().into_any_element(),
         }
     }
@@ -108,6 +113,9 @@ impl Shell {
             View::DiskMap => Content::DiskMap(cx.new(|cx| DiskMapView::new(state, window, cx))),
             View::LargestFiles => {
                 Content::LargestFiles(cx.new(|cx| LargestFilesView::new(state, window, cx)))
+            }
+            View::Developer => {
+                Content::Developer(cx.new(|cx| DeveloperView::new(state, window, cx)))
             }
             View::Settings => {
                 let (providers, updates) = (self.providers.clone(), self.updates.clone());
@@ -402,6 +410,8 @@ mod tests {
         assert_eq!(view(&shell, cx), View::DiskMap);
         press("tab enter", cx);
         assert_eq!(view(&shell, cx), View::LargestFiles);
+        press("tab enter", cx);
+        assert_eq!(view(&shell, cx), View::Developer);
         press("tab enter", cx);
         assert!(shell.read_with(cx, |shell, _| shell.ai_open));
         // The gear opens Settings, then goes back to Browse.

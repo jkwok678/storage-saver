@@ -11,7 +11,7 @@ use super::invocation::{
     CursorHome, PromptMode, TempPromptFile, claude_invocation, cursor_invocation, feed_stdin,
 };
 use super::prompt::{
-    build_conversation_prompt, build_system_instructions_with_dev, sanitize_docker_snapshot,
+    build_conversation_prompt, build_system_instructions_with_context, sanitize_docker_snapshot,
 };
 use super::provider::{CLAUDE_EFFORTS, is_model_id};
 use super::recommend::{extract_recommendations, resolve_recommendations};
@@ -86,10 +86,16 @@ pub fn query_ai(query: &AiQuery, on_event: impl Fn(AiQueryEvent)) -> Result<(), 
         .as_ref()
         .map(sanitize_docker_snapshot)
         .map(|snapshot| crate::dev::format_docker_prompt_summary(&snapshot));
-    let system_context = build_system_instructions_with_dev(
+    let current_explanation = current_path
+        .filter(|p| !p.is_empty() && *p != platform::VIRTUAL_ROOT)
+        .map(Path::new)
+        .filter(|p| p.exists())
+        .map(crate::dev::explain_path);
+    let system_context = build_system_instructions_with_context(
         &snapshot,
         dev_snapshot.as_ref(),
         docker_summary.as_deref(),
+        current_explanation.as_ref(),
     );
     let conversation_prompt = build_conversation_prompt(&query.prompt, &query.history);
 

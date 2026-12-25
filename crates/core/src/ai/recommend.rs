@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use super::safety::is_known_safe;
 use super::types::AiRecommendation;
+use crate::dev::{self, DevEnv, DevScanConfig};
 use crate::{platform, scan};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -77,6 +78,20 @@ pub(super) fn resolve_recommendations(
     raw_recs: Vec<RawRecommendation>,
     cancelled: &dyn Fn() -> bool,
 ) -> Vec<AiRecommendation> {
+    resolve_recommendations_with(
+        raw_recs,
+        &DevEnv::current(),
+        &DevScanConfig::default(),
+        cancelled,
+    )
+}
+
+pub(super) fn resolve_recommendations_with(
+    raw_recs: Vec<RawRecommendation>,
+    env: &DevEnv,
+    config: &DevScanConfig,
+    cancelled: &dyn Fn() -> bool,
+) -> Vec<AiRecommendation> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
 
@@ -119,8 +134,27 @@ pub(super) fn resolve_recommendations(
             Some((b, d)) => (Some(b), d, true),
             None => (None, false, false),
         };
-        // The model's word alone is not enough to call something safe.
-        let safety = if raw.safety.eq_ignore_ascii_case("safe") && is_known_safe(path) {
+        let model_said_safe = raw.safety.eq_ignore_ascii_case("safe");
+        // The model's word alone is not enough to call something safe, and it can never upgrade
+        // a scanner verdict.
+        let safety = if exists {
+            let explanation = dev::explain_path_with(path, env, config);
+            if explanation.verdict == "keep" {
+                continue;
+            }
+            if model_said_safe
+                && !explanation.in_use
+                && !matches!(
+                    explanation.verdict.as_str(),
+                    "in_use" | "review" | "command" | "keep"
+                )
+                && (explanation.verdict == "safe" || is_known_safe(path))
+            {
+                "safe".into()
+            } else {
+                "caution".into()
+            }
+        } else if model_said_safe && is_known_safe(path) {
             "safe".into()
         } else {
             "caution".into()

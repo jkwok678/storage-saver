@@ -23,10 +23,21 @@ cargo run              # opens the boot disk (macOS) or This PC (Windows)
 cargo run -- ~/Code    # opens a folder
 ```
 
-The interface is in `crates/app`; scanning, the Trash and the AI code are in `crates/core`.
+The interface is in `crates/app`; scanning, the Trash and the AI code are in `crates/core`; the read-only CLI is in `crates/cli`.
 
 The app takes its light or dark look and its date and number formats from the system. The first time the
 AI Advisor opens, it takes over the panel width and models chosen in the earlier Tauri app.
+
+## Read-only CLI for coding agents
+
+`storage-saver` (`crates/cli`) exposes the same classification and safety verdicts without ever deleting files:
+
+```sh
+cargo run -p storage-saver-cli -- scan --json
+cargo run -p storage-saver-cli -- explain ~/.claude/cache --json
+```
+
+See [docs/agent-cli.md](docs/agent-cli.md) for filtering options, the JSON field reference, and a copy-pasteable `AGENTS.md` snippet.
 
 ## Packaging
 

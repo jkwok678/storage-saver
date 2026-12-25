@@ -342,6 +342,7 @@ fn emit_candidates(
             allocated_bytes: scan::stored_size(candidate),
             reclaimable,
             modified: modified_secs(candidate),
+            evidence: None,
         });
     }
 }

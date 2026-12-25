@@ -523,6 +523,7 @@ mod tests {
                         allocated_bytes: Some(5 * 1024 * 1024),
                         reclaimable: ReclaimableSize::UpTo(5 * 1024 * 1024),
                         modified: None,
+                        evidence: None,
                     }],
                 },
                 DevScanEvent::Done,

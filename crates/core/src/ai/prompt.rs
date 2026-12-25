@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::types::ChatTurn;
 use crate::dev::{
-    DevGroup, DevItem, DevScanSnapshot, DockerSnapshot, DockerState, ReclaimableSize,
+    DevGroup, DevItem, DevSafety, DevScanSnapshot, DockerSnapshot, DockerState, PathExplanation,
+    ReclaimableSize,
 };
 use crate::platform::{ADVISOR_RULES, MACHINE, VIRTUAL_ROOT};
 use crate::scan::{SnapshotItem, StorageSnapshot};
@@ -53,13 +54,23 @@ pub(super) fn sanitize_docker_snapshot(snapshot: &DockerSnapshot) -> DockerSnaps
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_system_instructions(snapshot: &StorageSnapshot) -> String {
-    build_system_instructions_with_dev(snapshot, None, None)
+    build_system_instructions_with_context(snapshot, None, None, None)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_system_instructions_with_dev(
     snapshot: &StorageSnapshot,
     dev_snapshot: Option<&DevScanSnapshot>,
     docker_summary: Option<&str>,
+) -> String {
+    build_system_instructions_with_context(snapshot, dev_snapshot, docker_summary, None)
+}
+
+pub(super) fn build_system_instructions_with_context(
+    snapshot: &StorageSnapshot,
+    dev_snapshot: Option<&DevScanSnapshot>,
+    docker_summary: Option<&str>,
+    current_explanation: Option<&PathExplanation>,
 ) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -184,6 +195,10 @@ pub(super) fn build_system_instructions_with_dev(
         ctx.push('\n');
     }
 
+    if let Some(exp) = current_explanation.filter(|exp| exp.exists) {
+        format_current_explanation(&mut ctx, exp);
+    }
+
     if let Some(dev) = dev_snapshot {
         format_dev_section(&mut ctx, dev);
     }
@@ -201,6 +216,97 @@ pub(super) fn build_system_instructions_with_dev(
     }
 
     ctx
+}
+
+const DEV_GROUP_LIMIT: usize = 20;
+
+fn format_current_explanation(ctx: &mut String, exp: &PathExplanation) {
+    if !exp.exists {
+        return;
+    }
+    ctx.push_str("Focused Path Inspection:\n");
+    ctx.push_str(DATA_NOTE);
+    ctx.push_str(&format!("  - Path: {}\n", clean(&exp.path, PATH_MAX)));
+    ctx.push_str(&format!("  - Verdict: {}\n", clean(&exp.verdict, NAME_MAX)));
+    ctx.push_str(&format!("  - Kind: {}\n", clean(&exp.kind, NAME_MAX)));
+    if let Some(owner) = exp.owner.as_deref().filter(|s| !s.is_empty()) {
+        ctx.push_str(&format!("  - Owner: {}\n", clean(owner, NAME_MAX)));
+    }
+    if let Some(project) = exp.project.as_deref().filter(|s| !s.is_empty()) {
+        let exists_note = match exp.project_exists {
+            Some(true) => " (exists)",
+            Some(false) => " (missing)",
+            None => "",
+        };
+        ctx.push_str(&format!(
+            "  - Project: {}{exists_note}\n",
+            clean(project, NAME_MAX)
+        ));
+    }
+    if let Some(state) = exp.state.as_deref().filter(|s| !s.is_empty()) {
+        ctx.push_str(&format!("  - State: {}\n", clean(state, NAME_MAX)));
+    }
+    if let Some(branch) = exp.branch.as_deref().filter(|s| !s.is_empty()) {
+        ctx.push_str(&format!("  - Branch: {}\n", clean(branch, NAME_MAX)));
+    }
+    if let Some(merged_into) = exp.merged_into.as_deref().filter(|s| !s.is_empty()) {
+        ctx.push_str(&format!(
+            "  - Merged into: {}\n",
+            clean(merged_into, NAME_MAX)
+        ));
+    }
+    if let Some(gone) = exp.upstream_gone {
+        ctx.push_str(&format!(
+            "  - Upstream gone: {}\n",
+            if gone { "yes" } else { "no" }
+        ));
+    }
+    if let Some(action) = exp.suggested_action.as_deref().filter(|s| !s.is_empty()) {
+        ctx.push_str(&format!(
+            "  - Suggested action: {}\n",
+            clean(action, NAME_MAX)
+        ));
+    }
+    ctx.push_str(&format!(
+        "  - In use: {}\n",
+        if exp.in_use { "yes" } else { "no" }
+    ));
+    if let Some(alloc) = exp.allocated_bytes {
+        ctx.push_str(&format!("  - Allocated: {}\n", human_bytes(alloc)));
+    }
+    if exp.rebuildable_bytes > 0 {
+        ctx.push_str(&format!(
+            "  - Rebuildable: {}\n",
+            human_bytes(exp.rebuildable_bytes)
+        ));
+    }
+    if exp.original_file_count > 0 {
+        ctx.push_str(&format!(
+            "  - Original files: {}\n",
+            exp.original_file_count
+        ));
+    }
+    if !exp.reasons.is_empty() {
+        ctx.push_str("  - Reasons:\n");
+        for reason in &exp.reasons {
+            ctx.push_str(&format!("    - {}\n", clean(reason, PATH_MAX)));
+        }
+    }
+    if !exp.safe_parts.is_empty() {
+        ctx.push_str("  - Safe removable subparts:\n");
+        for part in exp.safe_parts.iter().take(10) {
+            ctx.push_str(&format!("    - {}\n", clean(part, PATH_MAX)));
+        }
+    }
+    if let Some(command) = exp.command.as_deref().filter(|c| !c.is_empty()) {
+        ctx.push_str(&format!(
+            "  - Suggested command: `{}`\n",
+            clean(command, PATH_MAX)
+        ));
+    }
+    ctx.push_str(
+        "Treat these scanner facts as ground truth. You may explain them or be more cautious, but never tell the user an item is Safe if the scanner marked it review, in_use, command, or keep, and never suggest `git worktree remove --force`. When a worktree or temp/scratch checkout is confirmed merged and clean (`merged_into` is set and `suggested_action` is `remove_worktree` or `delete`), you can recommend removing it using `git worktree remove` (without `--force`) for worktrees or moving it to Trash via Storage Saver for scratch checkouts.\n\n",
+    );
 }
 
 fn format_dev_section(ctx: &mut String, dev: &DevScanSnapshot) {
@@ -225,8 +331,47 @@ fn format_dev_section(ctx: &mut String, dev: &DevScanSnapshot) {
                 .then_with(|| a.title.cmp(&b.title))
         });
         ctx.push_str(&format!("{}:\n", group.label()));
-        for item in group_items.into_iter().take(10) {
+        for item in group_items.iter().take(DEV_GROUP_LIMIT) {
             ctx.push_str(&format_dev_item(item));
+        }
+        if group_items.len() > DEV_GROUP_LIMIT {
+            let remaining = &group_items[DEV_GROUP_LIMIT..];
+            let remaining_total: u64 = remaining
+                .iter()
+                .map(|item| item.allocated_bytes.unwrap_or(0))
+                .sum();
+            let mut safe_count = 0usize;
+            let mut review_count = 0usize;
+            let mut command_count = 0usize;
+            let mut keep_or_in_use = 0usize;
+            for item in remaining {
+                match item.safety {
+                    DevSafety::Safe => safe_count += 1,
+                    DevSafety::Review => review_count += 1,
+                    DevSafety::Command => command_count += 1,
+                    DevSafety::InUse | DevSafety::Keep => keep_or_in_use += 1,
+                }
+            }
+            let mut breakdown = Vec::new();
+            if safe_count > 0 {
+                breakdown.push(format!("{safe_count} Safe"));
+            }
+            if review_count > 0 {
+                breakdown.push(format!("{review_count} Review"));
+            }
+            if command_count > 0 {
+                breakdown.push(format!("{command_count} Command"));
+            }
+            if keep_or_in_use > 0 {
+                breakdown.push(format!("{keep_or_in_use} In use/Keep"));
+            }
+            ctx.push_str(&format!(
+                "  - … and {} more item{} totaling {} ({})\n",
+                remaining.len(),
+                if remaining.len() == 1 { "" } else { "s" },
+                human_bytes(remaining_total),
+                breakdown.join(", ")
+            ));
         }
     }
     ctx.push_str(
@@ -279,6 +424,77 @@ fn format_dev_item(item: &DevItem) -> String {
         line.push_str(&format!(" — command: `{}`", clean(command, PATH_MAX)));
     }
     line.push('\n');
+
+    let explanation = item.explanation.trim();
+    if !explanation.is_empty() {
+        line.push_str(&format!(
+            "    explanation: {}\n",
+            clean(explanation, PATH_MAX)
+        ));
+    }
+    if let Some(ev) = item.evidence.as_ref() {
+        let mut meta = Vec::new();
+        if let Some(owner) = ev.owner.as_deref().filter(|s| !s.is_empty()) {
+            meta.push(format!("owner: {}", clean(owner, NAME_MAX)));
+        }
+        if let Some(state) = ev.state.as_deref().filter(|s| !s.is_empty()) {
+            meta.push(format!("state: {}", clean(state, NAME_MAX)));
+        }
+        if let Some(branch) = ev.branch.as_deref().filter(|s| !s.is_empty()) {
+            meta.push(format!("branch: {}", clean(branch, NAME_MAX)));
+        }
+        if let Some(merged_into) = ev.merged_into.as_deref().filter(|s| !s.is_empty()) {
+            meta.push(format!("merged into {}", clean(merged_into, NAME_MAX)));
+        }
+        if ev.upstream_gone == Some(true) {
+            meta.push("remote branch gone".into());
+        }
+        if let Some(action) = ev.suggested_action.as_deref().filter(|s| !s.is_empty()) {
+            meta.push(format!("suggested: {}", clean(action, NAME_MAX)));
+        }
+        if let Some(project) = ev.project.as_deref().filter(|s| !s.is_empty()) {
+            let proj = clean(project, NAME_MAX);
+            if ev.project_exists == Some(false) {
+                meta.push(format!("project: {proj} (missing)"));
+            } else {
+                meta.push(format!("project: {proj}"));
+            }
+        }
+        if ev.in_use {
+            meta.push("in use".into());
+        }
+        if ev.original_file_count > 0 {
+            meta.push(format!(
+                "{} original file{}",
+                ev.original_file_count,
+                if ev.original_file_count == 1 { "" } else { "s" }
+            ));
+        }
+        if let Some(rebuildable) = ev.rebuildable_bytes.filter(|&n| n > 0) {
+            meta.push(format!("rebuildable: {}", human_bytes(rebuildable)));
+        }
+        if !meta.is_empty() {
+            line.push_str(&format!("    evidence: {}\n", meta.join(", ")));
+        }
+        if !ev.reasons.is_empty() {
+            let reasons: Vec<String> = ev
+                .reasons
+                .iter()
+                .take(4)
+                .map(|r| clean(r, PATH_MAX))
+                .collect();
+            line.push_str(&format!("    reasons: {}\n", reasons.join("; ")));
+        }
+        if !ev.safe_parts.is_empty() {
+            let parts: Vec<String> = ev
+                .safe_parts
+                .iter()
+                .take(3)
+                .map(|p| clean(p, PATH_MAX))
+                .collect();
+            line.push_str(&format!("    safe_parts: {}\n", parts.join(", ")));
+        }
+    }
     line
 }
 

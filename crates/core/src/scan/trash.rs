@@ -37,6 +37,12 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".claude/skills",
     ".claude/plugins",
     ".claude/agents",
+    // Claude Desktop
+    "Library/Application Support/Claude/config.json",
+    "Library/Application Support/Claude/claude_desktop_config.json",
+    "Library/Application Support/Claude/Cookies",
+    "Library/Application Support/Claude/Local Storage",
+    "Library/Application Support/Claude/Session Storage",
     // Codex
     ".codex/auth.json",
     ".codex/config.toml",
@@ -83,6 +89,8 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".gemini/antigravity-backup/mcp_config.json",
     ".gemini/antigravity-cli/settings.json",
     ".gemini/antigravity-acp/settings.json",
+    "Library/Application Support/Antigravity/User/globalStorage",
+    "Library/Application Support/Antigravity/User/settings.json",
 ];
 
 const DOCKER_DISK_IMAGES: &[&str] = &["docker.raw", "docker_data.vhdx"];
@@ -358,6 +366,7 @@ pub fn trash_path_into(
             target.display()
         ));
     }
+    crate::dev::check_path_not_in_use(target, &resolved)?;
     let trash_resolved = dunce::canonicalize(trash_dir).unwrap_or_else(|_| trash_dir.to_path_buf());
     let target_cmp = comparable_path(target);
     let trash_cmp = comparable_path(trash_dir);

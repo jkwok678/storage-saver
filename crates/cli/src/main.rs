@@ -897,6 +897,10 @@ mod tests {
 
     #[test]
     fn parses_scan_args_with_repeatable_and_csv_filters() {
+        let alpha = std::env::temp_dir().join("alpha");
+        let beta = std::env::temp_dir().join("beta");
+        let alpha_str = alpha.to_string_lossy().into_owned();
+        let beta_arg = format!("--root={}", beta.display());
         let cmd = parse_args(&os_args(&[
             "scan",
             "--json",
@@ -910,8 +914,8 @@ mod tests {
             "claude,Codex",
             "--tool=t3",
             "--root",
-            "/tmp/alpha",
-            "--root=/tmp/beta",
+            &alpha_str,
+            &beta_arg,
             "--old-session-days",
             "14",
             "--min-bytes=2048",
@@ -925,7 +929,7 @@ mod tests {
                 merged_only: true,
                 kinds: vec!["cache".into(), "deps".into(), "build".into()],
                 tools: vec!["claude".into(), "codex".into(), "t3".into()],
-                roots: vec![PathBuf::from("/tmp/alpha"), PathBuf::from("/tmp/beta")],
+                roots: vec![alpha, beta],
                 old_session_days: Some(14),
                 min_bytes: Some(2048),
             })

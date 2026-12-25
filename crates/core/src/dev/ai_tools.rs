@@ -25,6 +25,7 @@ const OPENCODE_SQLITE_TIMEOUT: Duration = Duration::from_secs(1);
 const OPENCODE_SQLITE_MAX_BYTES: usize = 1024 * 1024;
 
 /// Cap on backtracking steps when decoding hyphen-encoded project paths.
+#[cfg(unix)]
 const DECODE_MAX_STEPS: usize = 256;
 
 const CLAUDE_KNOWN_NAMES: &[&str] = &[

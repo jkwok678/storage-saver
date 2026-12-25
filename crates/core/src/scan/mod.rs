@@ -40,8 +40,15 @@ static STORED: [Mutex<Option<Tree>>; 27] = [const { Mutex::new(None) }; 27];
 /// Latest ranked largest files from the Largest Files scan, shared with AI context.
 static STORED_LARGEST: Mutex<Vec<LargestFile>> = Mutex::new(Vec::new());
 
-fn stored_for(path: &Path) -> &'static Mutex<Option<Tree>> {
+pub(crate) fn stored_for(path: &Path) -> &'static Mutex<Option<Tree>> {
     &STORED[platform::volume_slot(path)]
+}
+
+/// Folder total already recorded by a finished Browse scan, if any.
+pub(crate) fn stored_size(path: &Path) -> Option<u64> {
+    let guard = lock(stored_for(path));
+    let tree = guard.as_ref()?;
+    tree.size_of(tree.find(path)?).ok()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

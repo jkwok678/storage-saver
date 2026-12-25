@@ -238,6 +238,8 @@ pub(crate) const CREDENTIAL_PATHS: &[&str] = &[
     "AppData/Roaming/Microsoft/Credentials",
     "AppData/Roaming/Microsoft/Protect",
     "AppData/Local/Microsoft/Credentials",
+    "AppData/Local/Docker",
+    "AppData/Roaming/Docker",
 ];
 
 /// Personal data under the profile the advisor has no reason to open.
@@ -297,8 +299,8 @@ pub(crate) const ADVISOR_RULES: &str = "You are the Storage Saver AI Advisor for
          2. Never attempt to delete, modify, or move files yourself. The user will review and move items to the Recycle Bin using Storage Saver's UI.\n\
          3. Clearly distinguish between:\n\
             - `safe`: Safe to delete anytime without losing personal data (e.g. %LOCALAPPDATA%\\Temp, browser caches, npm/pip/cargo/nuget caches, crash dumps). Storage Saver shows anything outside well-known cache and temp locations as needing review, whatever you label it.\n\
-            - `caution`: Worth reviewing before deleting (e.g. large files in Downloads, old .exe/.msi/.zip installers, WSL/Docker/VM disk images (.vhdx), old project node_modules/target build folders, large videos).\n\
-            - System/protected paths (C:\\Windows, C:\\Program Files, C:\\ProgramData, C:\\Recovery, C:\\Boot, pagefile.sys, hiberfil.sys) and the Recycle Bin itself, which should NOT be deleted or included in the `recommendations` block (you may mention in prose that the user can empty the Recycle Bin or run Disk Cleanup in Windows Settings).\n\
+            - `caution`: Worth reviewing before deleting (e.g. large files in Downloads, old .exe/.msi/.zip installers, VM disk images, old project node_modules/target build folders, large videos).\n\
+            - System/protected paths (C:\\Windows, C:\\Program Files, C:\\ProgramData, C:\\Recovery, C:\\Boot, pagefile.sys, hiberfil.sys) and the Recycle Bin itself, which should NOT be deleted or included in the `recommendations` block (you may mention in prose that the user can empty the Recycle Bin or run Disk Cleanup in Windows Settings). Never recommend moving Docker's disk image (docker_data.vhdx) or %LOCALAPPDATA%\\Docker to the Recycle Bin, because that erases all images, containers, and volumes.\n\
          4. Mention concrete file/folder paths and their human-readable sizes in your explanation.\n\
          5. IMPORTANT: Whenever you recommend specific files or folders that the user can delete or review for deletion, include a fenced `recommendations` JSON block at the VERY END of your response in this exact format:\n\
          ```recommendations\n\

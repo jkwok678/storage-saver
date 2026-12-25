@@ -25,6 +25,22 @@ const NOT_SAFE: &[&str] = &[".cache/huggingface"];
 /// Shell histories often hold pasted passwords and tokens.
 const HISTORIES: &[&str] = &[".zsh_history", ".bash_history"];
 
+/// AI tool chat histories, transcripts, and live databases the advisor must not open.
+const AI_PRIVATE_PATHS: &[&str] = &[
+    ".claude/projects",
+    ".claude/file-history",
+    ".claude/history.jsonl",
+    ".codex/sessions",
+    ".codex/archived_sessions",
+    ".cursor/chats",
+    ".cursor/projects",
+    ".gemini/antigravity-ide/conversations",
+    ".gemini/antigravity-ide/brain",
+    ".t3/userdata",
+    ".local/share/opencode",
+    ".pi/agent",
+];
+
 /// Whether `path` is a cache or log the app itself recognises as safe to delete.
 pub(super) fn is_known_safe(path: &Path) -> bool {
     let Some(home) = platform::home_dir() else {
@@ -73,6 +89,7 @@ fn unreadable_paths() -> impl Iterator<Item = &'static str> {
     credential_paths()
         .chain(PRIVATE_PATHS.iter().copied())
         .chain(HISTORIES.iter().copied())
+        .chain(AI_PRIVATE_PATHS.iter().copied())
 }
 
 /// Config for the Cursor CLI with the same limits. It has no switch to leave out MCP servers, so
@@ -91,6 +108,13 @@ pub(super) fn cursor_config(home: &str) -> String {
         [
             "Read(**/.env)",
             "Read(**/.env.*)",
+            "Read(**/ccd-ssh.*/**)",
+            "Read(**/ssh-*/**)",
+            "Read(**/cc-socks/**)",
+            "Read(**/storage-saver-*)",
+            "Read(**/storage-saver-*/**)",
+            "Read(**/*.pem)",
+            "Read(**/*.key)",
             "Mcp(*:*)",
             "Shell(*)",
             "Write(**)",
@@ -112,6 +136,19 @@ pub(super) fn claude_settings() -> String {
         // `~/` is the home folder on every system.
         .flat_map(|rel| [format!("Read(~/{rel})"), format!("Read(~/{rel}/**)")])
         .collect();
-    deny.extend(["Read(//**/.env)".into(), "Read(//**/.env.*)".into()]);
+    deny.extend(
+        [
+            "Read(//**/.env)",
+            "Read(//**/.env.*)",
+            "Read(//**/ccd-ssh.*/**)",
+            "Read(//**/ssh-*/**)",
+            "Read(//**/cc-socks/**)",
+            "Read(//**/storage-saver-*)",
+            "Read(//**/storage-saver-*/**)",
+            "Read(//**/*.pem)",
+            "Read(//**/*.key)",
+        ]
+        .map(String::from),
+    );
     serde_json::json!({ "permissions": { "deny": deny } }).to_string()
 }

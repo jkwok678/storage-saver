@@ -424,8 +424,22 @@ fn downgrades_safe_labels_the_app_does_not_recognise() {
 fn claude_may_not_read_credentials() {
     let settings: serde_json::Value = serde_json::from_str(&claude_settings()).unwrap();
     let deny = settings["permissions"]["deny"].as_array().unwrap();
-    assert!(deny.iter().any(|rule| rule == "Read(~/.ssh/**)"));
-    assert!(deny.iter().any(|rule| rule == "Read(~/.netrc)"));
+    for rule in [
+        "Read(~/.ssh/**)",
+        "Read(~/.netrc)",
+        "Read(~/.claude/projects/**)",
+        "Read(~/.codex/sessions/**)",
+        "Read(~/.t3/userdata/**)",
+        "Read(~/.cursor/chats/**)",
+        "Read(~/.local/share/opencode/**)",
+        "Read(~/.gemini/antigravity-ide/conversations/**)",
+        "Read(//**/ccd-ssh.*/**)",
+        "Read(//**/cc-socks/**)",
+        "Read(//**/storage-saver-*)",
+        "Read(//**/storage-saver-*/**)",
+    ] {
+        assert!(deny.iter().any(|denied| denied == rule), "{rule}");
+    }
 }
 
 fn empty_snapshot() -> StorageSnapshot {
@@ -489,7 +503,21 @@ fn only_known_windows_caches_count_as_safe() {
 fn cursor_may_not_read_credentials_or_call_mcp_tools() {
     let config: serde_json::Value = serde_json::from_str(&cursor_config("/Users/me")).unwrap();
     let deny = config["permissions"]["deny"].as_array().unwrap();
-    for rule in ["Read(/Users/me/.ssh/**)", "Read(**/.env)", "Mcp(*:*)"] {
+    for rule in [
+        "Read(/Users/me/.ssh/**)",
+        "Read(/Users/me/.claude/projects/**)",
+        "Read(/Users/me/.codex/sessions/**)",
+        "Read(/Users/me/.t3/userdata/**)",
+        "Read(/Users/me/.cursor/chats/**)",
+        "Read(/Users/me/.local/share/opencode/**)",
+        "Read(/Users/me/.gemini/antigravity-ide/conversations/**)",
+        "Read(**/ccd-ssh.*/**)",
+        "Read(**/cc-socks/**)",
+        "Read(**/storage-saver-*)",
+        "Read(**/storage-saver-*/**)",
+        "Read(**/.env)",
+        "Mcp(*:*)",
+    ] {
         assert!(deny.iter().any(|denied| denied == rule), "{rule}");
     }
 }

@@ -366,6 +366,192 @@ fn credentials_cannot_be_trashed() {
 }
 
 #[test]
+fn holds_credentials_under_blocks_ancestors_descendants_and_env_overrides() {
+    use super::trash::{extra_credential_paths, holds_credentials_under};
+
+    let home = if cfg!(windows) {
+        PathBuf::from("C:\\Users\\me")
+    } else {
+        PathBuf::from("/Users/me")
+    };
+    let custom_codex = if cfg!(windows) {
+        PathBuf::from("C:\\custom\\codex")
+    } else {
+        PathBuf::from("/opt/custom-codex")
+    };
+    let custom_claude = if cfg!(windows) {
+        PathBuf::from("C:\\custom\\claude")
+    } else {
+        PathBuf::from("/opt/custom-claude")
+    };
+    let custom_pi = if cfg!(windows) {
+        PathBuf::from("C:\\custom\\pi")
+    } else {
+        PathBuf::from("/opt/custom-pi")
+    };
+    let extra = extra_credential_paths(Some(&custom_codex), Some(&custom_claude), Some(&custom_pi));
+
+    // Ancestors and protected AI/tool directories under home
+    for rel in [
+        ".config",
+        ".codex",
+        ".claude",
+        ".t3",
+        ".t3/userdata",
+        ".local",
+        ".local/share",
+        ".local/share/opencode",
+        ".docker",
+        ".cursor",
+        ".gemini",
+        ".pi",
+        ".pi/agent",
+    ] {
+        assert!(
+            holds_credentials_under(&home.join(rel), Some(&home), &extra),
+            "ancestor should be blocked: {rel}"
+        );
+    }
+
+    // Trailing slash and case-insensitivity
+    let codex_trailing = format!("{}/", home.join(".CODEX").display());
+    assert!(holds_credentials_under(
+        Path::new(&codex_trailing),
+        Some(&home),
+        &extra
+    ));
+
+    // Descendants inside protected credential files/dirs
+    for rel in [
+        ".codex/auth.json",
+        ".codex/memories/summary.md",
+        ".claude/skills/my-skill/SKILL.md",
+        ".t3/userdata/secrets/token",
+        ".local/share/opencode/auth.json",
+        ".docker/config.json",
+    ] {
+        assert!(
+            holds_credentials_under(&home.join(rel), Some(&home), &extra),
+            "descendant should be blocked: {rel}"
+        );
+    }
+
+    // Env-override custom directories (ancestors + protected files + descendants)
+    for path in [
+        custom_codex.clone(),
+        custom_codex.join("auth.json"),
+        custom_codex.join("sqlite/db"),
+        custom_claude.clone(),
+        custom_claude.join("settings.json"),
+        custom_claude.join("plugins/foo"),
+        custom_pi.clone(),
+        custom_pi.join("auth.json"),
+    ] {
+        assert!(
+            holds_credentials_under(&path, Some(&home), &extra),
+            "env override path should be blocked: {}",
+            path.display()
+        );
+    }
+
+    // Sibling prefixes and safe/review children are NOT blocked
+    for path in [
+        home.join(".ssh-backup"),
+        home.join(".codex-old"),
+        home.join(".codex/.tmp"),
+        home.join(".t3/userdata/logs/old.log"),
+        home.join(".claude/projects/proj/old.jsonl"),
+        custom_codex.with_file_name("custom-codex-old"),
+        custom_codex.join(".tmp"),
+        custom_claude.join("projects/proj/old.jsonl"),
+    ] {
+        assert!(
+            !holds_credentials_under(&path, Some(&home), &extra),
+            "path should not be blocked: {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn docker_disk_images_are_protected() {
+    use super::trash::is_protected_docker_image;
+
+    let windows_vhdx = if cfg!(windows) {
+        "C:\\Users\\me\\AppData\\Local\\Docker\\wsl\\disk\\docker_data.vhdx"
+    } else {
+        "/Users/me/AppData/Local/Docker/wsl/disk/docker_data.vhdx"
+    };
+    for path in [
+        "/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+        "/tmp/docker.raw",
+        "/tmp/DOCKER.RAW/",
+        windows_vhdx,
+        "/mnt/Docker_Data.VHDX",
+    ] {
+        assert!(is_protected_docker_image(Path::new(path)), "{path}");
+    }
+    for path in [
+        "/Users/me/Downloads/docker.raw.bak",
+        "/Users/me/Downloads/ubuntu.vhdx",
+        "/Users/me/projects/docker",
+    ] {
+        assert!(!is_protected_docker_image(Path::new(path)), "{path}");
+    }
+}
+
+#[test]
+fn ai_sqlite_files_are_protected_only_in_live_dirs() {
+    use super::trash::is_protected_ai_sqlite;
+
+    let home = if cfg!(windows) {
+        PathBuf::from("C:\\Users\\me")
+    } else {
+        PathBuf::from("/Users/me")
+    };
+    let custom_codex = if cfg!(windows) {
+        PathBuf::from("C:\\custom\\codex")
+    } else {
+        PathBuf::from("/opt/custom-codex")
+    };
+
+    for path in [
+        home.join(".codex/state.sqlite"),
+        home.join(".codex/state.sqlite-wal"),
+        home.join(".codex/state.sqlite-shm"),
+        home.join(".codex/state.sqlite-journal"),
+        home.join(".CODEX/STATE.SQLITE-WAL"),
+        home.join(".t3/userdata/statev2.sqlite"),
+        home.join(".t3/userdata/statev2.sqlite-wal"),
+        home.join(".local/share/opencode/extra.sqlite"),
+        home.join(".local/share/opencode/extra.sqlite-shm"),
+        custom_codex.join("threads.sqlite"),
+        custom_codex.join("threads.sqlite-journal"),
+    ] {
+        assert!(
+            is_protected_ai_sqlite(&path, Some(&home), Some(&custom_codex)),
+            "sqlite should be protected: {}",
+            path.display()
+        );
+    }
+
+    for path in [
+        home.join("projects/app/dev.sqlite"),
+        home.join("projects/app/dev.sqlite-wal"),
+        home.join(".codex/nested/cache.sqlite"),
+        home.join(".codex/notes.txt"),
+        home.join(".t3/userdata/logs/app.log"),
+        custom_codex.join("sub/other.sqlite"),
+    ] {
+        assert!(
+            !is_protected_ai_sqlite(&path, Some(&home), Some(&custom_codex)),
+            "sqlite should not be protected: {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
 fn notable_size_from_the_system_beats_a_walk() {
     let root = TempDir::new();
     fs::write(root.0.join("a.bin"), vec![1u8; 64 * 1024]).unwrap();

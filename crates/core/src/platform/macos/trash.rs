@@ -51,6 +51,8 @@ pub(crate) fn is_protected_path(path: &Path) -> bool {
         "/private",
         "/private/var",
         "/private/etc",
+        "/tmp",
+        "/private/tmp",
         "/etc",
         "/dev",
         "/Volumes",
@@ -62,6 +64,9 @@ pub(crate) fn is_protected_path(path: &Path) -> bool {
         if *path == lowercase(Path::new(entry)) {
             return true;
         }
+    }
+    if is_protected_temp_root(path) {
+        return true;
     }
     if path.starts_with("/system") || path.starts_with("/bin") || path.starts_with("/sbin") {
         return true;
@@ -94,6 +99,32 @@ pub(crate) fn is_protected_path(path: &Path) -> bool {
                 return true;
             }
         }
+    }
+    false
+}
+
+/// Exact temp roots that must never be trashed themselves (children inside them are handled
+/// separately). `path` must already be lowercased.
+fn is_protected_temp_root(path: &Path) -> bool {
+    let matches_exact_or_canonical = |candidate: &Path| {
+        *path == lowercase(candidate)
+            || dunce::canonicalize(candidate).is_ok_and(|real| *path == lowercase(&real))
+    };
+    if matches_exact_or_canonical(&std::env::temp_dir()) {
+        return true;
+    }
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let claude_dir = format!("claude-{uid}");
+    if *path == Path::new("/tmp").join(&claude_dir)
+        || *path == Path::new("/private/tmp").join(&claude_dir)
+    {
+        return true;
+    }
+    if let Some(dir) = std::env::var_os("CLAUDE_CODE_TMPDIR").filter(|value| !value.is_empty())
+        && matches_exact_or_canonical(Path::new(&dir))
+    {
+        return true;
     }
     false
 }

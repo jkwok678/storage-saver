@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/core"]
+members = ["crates/app", "crates/cli", "crates/core"]
 
 [profile.release]
 codegen-units = 1
